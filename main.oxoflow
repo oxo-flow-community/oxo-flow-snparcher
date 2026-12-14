@@ -49,17 +49,29 @@ author = "oxo-flow-community"
 # metadata_file = "metadata/samples.tsv"
 
 [config]
+# Reference genome name, used in results/reference/ output paths.
 reference_name = "my_organism"
+# Reference FASTA path (the port takes a local path; upstream also accepts URL/accession).
 reference_source = "test/fixtures/ref/genome.fa"
+# Expected coverage: "low" sets GATK min-pruning/min-dangling to 1/1, otherwise 2/4.
 expected_coverage = "low"
+# Ploidy passed to GATK HaplotypeCaller and bcftools (DeepVariant is diploid-only).
 ploidy = 2
+# Mark PCR duplicates per library with sambamba before merging (upstream default true).
 mark_duplicates = false
+# Enable GATK interval scatter: per-interval calling and per-shard joint genotyping.
 intervals_enabled = false
+# SplitIntervals --scatter-count (upstream num_gvcf_intervals).
 intervals_scatter_count = 50
+# DB shard count = this factor x samples x intervals (upstream db_scatter_factor).
 intervals_db_scatter_factor = 0.15
+# picard ScatterIntervalsByNs MAX_TO_MERGE (upstream intervals.min_nmer).
 intervals_min_nmer = 500
+# Drop contigs shorter than this many bases from the interval list (0 disables).
 intervals_min_contig_length = 0
+# Maximum number of intervals per split-db shard.
 intervals_db_max_intervals_per_shard = 200
+# Maximum number of contigs per split-db shard.
 intervals_db_max_contigs_per_shard = 200
 # Long-contig (CSI) indexing mode: "auto" (default) decides from the reference
 # .fai whether any contig exceeds the TBI limit of 2**29 - 1 (536,870,911) bp
@@ -68,38 +80,59 @@ intervals_db_max_contigs_per_shard = 200
 # Long-contig mode emits .csi indexes and keeps GATK consumers on plain VCFs
 # (.idx); short mode is byte-identical to a run without this key.
 long_contig_mode = "auto"
+# bcftools mpileup minimum mapping quality (-q).
 bcftools_min_mapq = 20
+# bcftools mpileup minimum base quality (-Q).
 bcftools_min_baseq = 20
+# bcftools mpileup maximum per-site depth (-d).
 bcftools_max_depth = 250
+# Variant caller: "gatk", "bcftools", or "deepvariant" (sentieon/parabricks are not portable).
 variant_tool = "gatk"
+# Run joint genotyping: GATK GenomicsDBImport + GenotypeGVCFs, or GLnexus for DeepVariant.
 joint_genotyping_enabled = false
+# Emit the GATK hard-filtered VCF as the final call set (GATK-family callers).
 generate_filtered_vcf = false
+# Enable callable-sites BED generation (mosdepth/clam coverage + GenMap mappability).
 callable_sites_enabled = false
+# Enable the postprocess module (filter and clean SNP/indel call sets).
 modules_postprocess_enabled = false
+# Enable the QC module (PLINK PCA/relatedness, ADMIXTURE, dashboard).
 modules_qc_enabled = false
+# GATK GenotypeGVCFs heterozygosity prior for joint genotyping (--heterozygosity).
 gatk_het_prior = 0.005
+# DeepVariant --model_type (e.g. WGS, WES, PACBIO, ONT).
 deepvariant_model_type = "WGS"
-# v2.3.0 summed-depth redesign: thresholds come from the cohort's summed-depth
-# distribution (clam depths.zarr), not per-sample mosdepth means. min_sample_depth
-# is the reads-a-sample-needs-at-a-site cutoff, fraction the fraction of samples
-# that must have data at a site; max_depth "auto" is an outlier cutoff on the
-# summed depth (robust SDs above its median given by max_depth_k), or a multiple
-# of the median (e.g. 1.5). Upstream callable_sites.coverage.* defaults.
+# Minimum reads a sample needs at a site to count as having data.
 callable_sites_min_sample_depth = 1
+# Fraction of samples that must have data at a site.
 callable_sites_fraction = 0.25
+# Summed-depth cutoff: "auto" (outlier test) or a multiple of the cohort median.
 callable_sites_max_depth = "auto"
+# Robust SDs above the median when callable_sites_max_depth is "auto".
 callable_sites_max_depth_k = 4
+# Merge callable intervals separated by at most this many bases.
 callable_sites_merge_distance = 100
+# GenMap k-mer length used for mappability.
 callable_sites_kmer = 150
+# Minimum GenMap mappability score retained.
 callable_sites_min_score = 1
+# Exclude postprocess contigs shorter than this many bases (0 disables).
 postprocess_contig_size = 10000
+# Remove postprocess SNPs with MAF below this value (0 disables).
 postprocess_maf = 0.01
+# Remove postprocess SNPs with missingness above this value (1 disables).
 postprocess_missingness = 0.75
+# Comma-separated scaffolds excluded by postprocess ("" disables).
 postprocess_exclude_scaffolds = "mtDNA,Y"
+# QC: minimum depth to include a sample.
 qc_min_depth = 2
+# QC: drop samples missing more than this fraction of sites before PLINK PCA/GRM.
 qc_max_sample_missingness = 0.49
+# QC: comma-separated scaffolds to exclude ("" disables).
 qc_exclude_scaffolds = ""
+# QC: number of k-means clusters for the PCA plot.
 qc_clusters = 3
+# QC: maximum PCA dimensions, capped at samples - 1 (upstream hardcodes 10).
 qc_pca_dims = 10
 # The Maps/terrain panel of the upstream qc dashboard needs a Google API
 # key. Declared sensitive (engine >= 0.17): the value is masked on disk in
@@ -108,6 +141,7 @@ qc_pca_dims = 10
 #   oxo-flow run main.oxoflow modules_qc_enabled=true \
 #     --qc_google_api_key "$GOOGLE_MAPS_API_KEY"
 qc_google_api_key = { default = "", sensitive = true }
+# Optional per-sample metadata CSV (lat/long columns feed the QC dashboard terrain map).
 sample_metadata = ""
 # Library fan-out dimension (issue #18): comma-separated library/unit ids,
 # consumed by the {library} [[values]]-keyed paths and the merge gathers.
