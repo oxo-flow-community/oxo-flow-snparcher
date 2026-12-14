@@ -65,6 +65,20 @@ grep -qF 'set -euo pipefail' "$qcdbg" || { echo "qc_plink does not fail fast on 
 grep -qF 'PCS=$(( N - 1 < 10 ? N - 1 : 10 ))' "$qcdbg" || { echo "qc_plink PCS is not capped at 10 (qc_pca_dims default)"; rm -f "$qcdbg"; exit 1; }
 grep -qF 'QC needs at least 3 samples' "$qcdbg" || { echo "qc_plink lost the upstream 3-sample floor"; rm -f "$qcdbg"; exit 1; }
 grep -qF 'modules.qc.min_depth' "$qcdbg" || { echo "qc_plink N<3 message does not name upstream config keys"; rm -f "$qcdbg"; exit 1; }
+
+# Split the expanded shell into the three tool invocations and check the
+# flags each one must (and must not) carry.
+first_plink2=$(sed -n '/^plink2 --vcf /,/^N=/p' "$qcdbg")
+second_plink2=$(sed -n '/^plink2 --bfile /,/^plink --vcf/p' "$qcdbg" | sed '$d')
+plink_call=$(sed -n '/^plink --vcf /,/^$/p' "$qcdbg")
+grep -qF -- '--mind 0.49' <<<"$first_plink2" || { echo "first plink2 call lost --mind"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--make-bed' <<<"$first_plink2" || { echo "first plink2 call lost --make-bed"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--const-fid &> logs/qc/plink.txt' <<<"$first_plink2" || { echo "first plink2 call lost --const-fid"; rm -f "$qcdbg"; exit 1; }
+! grep -qF -- '--pca' <<<"$first_plink2" || { echo "first plink2 call must not run --pca"; rm -f "$qcdbg"; exit 1; }
+! grep -qF -- '--bad-freqs' <<<"$first_plink2" || { echo "first plink2 call must not pass --bad-freqs"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--bad-freqs' <<<"$second_plink2" || { echo "second plink2 call lost --bad-freqs"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--make-king square' <<<"$second_plink2" || { echo "second plink2 call lost --make-king square"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--distance square' <<<"$plink_call" || { echo "plink call lost --distance square"; rm -f "$qcdbg"; exit 1; }
 rm -f "$qcdbg"
 
 echo "==> qc_plink env requires plink2 >=2.0.0b1 (--grm-maf)"

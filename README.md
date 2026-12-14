@@ -213,6 +213,25 @@ set it alongside `modules_qc_enabled=true` and `qc_google_api_key`.
   GenomicsDBImport + GenotypeGVCFs and concatenated to
   `results/vcfs/raw.vcf.gz` (30 real variants, all 3 samples); 85
   succeeded / 0 failed / 37 skipped, 117 outputs verified.
+- v2.3.1 QC `--grm-maf` floor (2026-12-14, engine 0.35.0, plink2
+  `v2.0.0-b.1.4`): a 10-sample/13-SNP VCF (one chr1 variant at MAF 0.05,
+  the other twelve at MAF 0.25/0.75) was compressed/indexed to
+  `results/qc/plink_input.vcf.gz` (`bcftools view -Oz` + `bcftools index -c`)
+  and run with
+  `oxo-flow run --no-color main.oxoflow --samples first:3 -t qc_plink -j 2 modules_qc_enabled=true`.
+  Result: N=10, PCS=9, `GRM_MAF=0.079057`; plink2 logged "1 variant removed
+  due to allele frequency threshold(s)" and kept 12 for PCA. A 3-sample VCF
+  gave N=3, PCS=2, `GRM_MAF=0.144338`; a 2-sample VCF exited 1 with the N<3
+  message. Repeating the 10-sample case under
+  `LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8` kept `GRM_MAF=0.079057`.
+- Temp sweep gate (2026-12-14, engine 0.35.0): a synthetic workflow with a
+  `temporary = true` producer, a completed consumer and a `when = "false"`
+  twin consumer, run as
+  `oxo-flow run --no-color --workdir <tmp> <tmp>/twin.oxoflow`, retained
+  `out/archive` and logged "temporary rule 'producer' kept: dependents not
+  complete yet (consumer_long)"; a control producer whose only consumer
+  completed was deleted in the same run. The workflow lives in `test/run.sh`
+  under "temp sweep gate".
 - The qc module's plink steps need **≥ 2 samples** (a 1-sample cohort
   prunes to an empty VCF and `qc_plink` fails with "No samples in .vcf
   file" — upstream behaves the same on a single-sample cohort).
@@ -361,7 +380,7 @@ plan unchanged.
 15. **Upstream `temp()` maps to the engine's `temporary = true`, not `temp_output`**: in oxo-flow 0.35.0 `temp_output` removes files only when a rule **fails** (failure-only cleanup), while `temporary = true` is the success-path sweep after every dependent completes. The port therefore uses `temporary = true` for `fastp`/`fastp_srr` trimmed reads, `genmap_index`, and the cohort/per-shard GenomicsDB archives. `temporary` is rule-level, so the fastp JSON — which upstream keeps and `collect_fastp_stats` rereads on a rerun — is declared `protected_output`; the sweep skips protected outputs, and so does `oxo-flow clean`. This needs an engine that honors `protected_output` in the end-of-run sweep (oxo-flow ≥ 0.29.0): on older engines the JSON would be swept, and a later rerun that needs `collect_fastp_stats` would regenerate fastp. Leaf temporary rules keep their outputs; none of the fastp/genmap rules is a leaf when its branch is enabled. With `[engine]` disk thresholds configured the sweep only runs under disk pressure; this workflow declares none, so the sweep runs unconditionally, subject to its all-dependents-completed gate (deviation 18). This refresh converts only the four v2.3.1 markers; the port's earlier `temp_output` declarations (raw BAMs, `bam_stats`, `mosdepth`, …) and upstream's pre-v2.3.1 `temp()` on `download_sra` FASTQs predate it and are not converted — auditing them is a follow-up.
 16. **`qc_pca_dims` knob kept**: upstream hardcodes 10 PCs (`min(N-1, 10)`); the port keeps `qc_pca_dims` (default 10, byte-identical to upstream) and caps it at `N-1`. Setting it above 10 intentionally diverges.
 17. **Upstream's EXIT-trap `|| true` hardening (#366) is not ported**: a failed cleanup can still fail an otherwise finished rule. The fix is mechanical (`trap '... || true' EXIT`) and is tracked as a follow-up; this refresh is limited to the QC `--grm-maf` fix and the temp markers.
-18. **GenomicsDB temp archives are gated by the short/long twins**: `joint_genomics_db_import[_long]` and `gatk_genomics_db_import_interval[_long]` declare their archives `temporary = true` per upstream, but both the short and long genotyper rules declare the same tar as input. Exactly one twin is enabled by its `when` gate; the other is skipped and never checkpoint-completed, and the engine's sweep/reclaim deletes only when every DAG dependent is completed. A synthetic engine-0.35.0 workflow reproduces this (`temporary rule 'producer' kept: dependents not complete yet (consumer_long)`), so these archives are currently retained. They will prune if the engine treats when-false consumers as satisfied or the long branch moves to a distinct archive path. `fastp`/`fastp_srr` and `genmap_index` have ungated consumers and were live-verified to prune.
+18. **GenomicsDB temp archives are gated by the short/long twins**: `joint_genomics_db_import[_long]` and `gatk_genomics_db_import_interval[_long]` declare their archives `temporary = true` per upstream, but both the short and long genotyper rules declare the same tar as input. Exactly one twin is enabled by its `when` gate; the other is skipped and never checkpoint-completed, and the engine's sweep/reclaim deletes only when every DAG dependent is completed. A synthetic engine-0.35.0 workflow reproduces this (`temporary rule 'producer' kept: dependents not complete yet (consumer_long)`), so these archives are currently retained. They will prune if the engine treats when-false consumers as satisfied or the long branch moves to a distinct archive path. `fastp`/`fastp_srr` were live-verified to prune; `genmap_index` has a single ungated consumer and its directory sweep was verified by DAG inspection and a synthetic rule-level sweep, not a live GenMap run.
 
 Version pinning: upstream envs declare only `>=` ranges with no lockfile;
 exact pins (fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, bcftools
@@ -381,9 +400,10 @@ against the committed fixture data:
 bash test/run.sh
 ```
 
-The temp-marker checks need Python 3.11+ (`tomllib`) and assert the
-declarations; the sweep itself is live-verified rather than run in CI, whose
-pinned engine predates `protected_output` sweep support.
+The temp-marker checks need Python 3.11+ (`tomllib`). CI's pinned 0.16
+engine runs the synthetic twin/control sweep regression, but its sweep
+ignores wildcard `protected_output` patterns; protected-output sweep
+semantics were live-verified on engine 0.35.0.
 
 ## License
 
