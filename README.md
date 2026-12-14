@@ -6,7 +6,7 @@
 [![upstream](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/oxo-flow-community/oxo-flow-community.github.io/status/badges/oxo-flow-snparcher-upstream.json&cacheSeconds=300)](https://oxo-flow-community.github.io/status/)
 <!-- oxo-flow-badges:end -->
 
-> ⇄ Official port of [`harvardinformatics/snparcher`](https://github.com/harvardinformatics/snparcher) @ `v2.3.0` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
+> ⇄ Official port of [`harvardinformatics/snparcher`](https://github.com/harvardinformatics/snparcher) @ `v2.3.1` — same tools, same versions, same commands. Part of the [oxo-flow-community catalog](https://oxo-flow-community.github.io/).
 
 [![CI](https://github.com/oxo-flow-community/oxo-flow-snparcher/actions/workflows/ci.yml/badge.svg)](https://github.com/oxo-flow-community/oxo-flow-snparcher/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](LICENSE)
@@ -31,7 +31,11 @@ impossible ones listed in the [Fidelity](#fidelity) table.
 
 ### 1. Install oxo-flow
 
-Requires oxo-flow >= 0.12.0. Prebuilt release binary (recommended):
+Requires oxo-flow >= 0.12.0. Use >= 0.29.0 for fastp/genmap
+temporary-output parity: older engines do not honor wildcard
+`protected_output` patterns in the sweep, so they delete fastp's JSON
+(deviation 15). GenomicsDB archives remain gated by the short/long twins on
+every engine (deviation 18). Prebuilt release binary (recommended):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
@@ -209,6 +213,25 @@ set it alongside `modules_qc_enabled=true` and `qc_google_api_key`.
   GenomicsDBImport + GenotypeGVCFs and concatenated to
   `results/vcfs/raw.vcf.gz` (30 real variants, all 3 samples); 85
   succeeded / 0 failed / 37 skipped, 117 outputs verified.
+- v2.3.1 QC `--grm-maf` floor (2026-12-14, engine 0.35.0, plink2
+  `v2.0.0-b.1.4`): a 10-sample/13-SNP VCF (one chr1 variant at MAF 0.05,
+  the other twelve at MAF 0.25/0.75) was compressed/indexed to
+  `results/qc/plink_input.vcf.gz` (`bcftools view -Oz` + `bcftools index -c`)
+  and run with
+  `oxo-flow run --no-color main.oxoflow --samples first:3 -t qc_plink -j 2 modules_qc_enabled=true`.
+  Result: N=10, PCS=9, `GRM_MAF=0.079057`; plink2 logged "1 variant removed
+  due to allele frequency threshold(s)" and kept 12 for PCA. A 3-sample VCF
+  gave N=3, PCS=2, `GRM_MAF=0.144338`; a 2-sample VCF exited 1 with the N<3
+  message. Repeating the 10-sample case under
+  `LANG=de_DE.UTF-8 LC_ALL=de_DE.UTF-8` kept `GRM_MAF=0.079057`.
+- Temp sweep gate (2026-12-14, engine 0.35.0): a synthetic workflow with a
+  `temporary = true` producer, a completed consumer and a `when = "false"`
+  twin consumer, run as
+  `oxo-flow run --no-color --workdir <tmp> <tmp>/twin.oxoflow`, retained
+  `out/archive` and logged "temporary rule 'producer' kept: dependents not
+  complete yet (consumer_long)"; a control producer whose only consumer
+  completed was deleted in the same run. The workflow lives in `test/run.sh`
+  under "temp sweep gate".
 - The qc module's plink steps need **≥ 2 samples** (a 1-sample cohort
   prunes to an empty VCF and `qc_plink` fails with "No samples in .vcf
   file" — upstream behaves the same on a single-sample cohort).
@@ -222,13 +245,27 @@ set it alongside `modules_qc_enabled=true` and `qc_google_api_key`.
 ## Source
 
 Ported from **[harvardinformatics/snparcher](https://github.com/harvardinformatics/snparcher)**,
-version `v2.3.0` (commit `445797b54273f1feb28556e134bea3e616bc321d`, MIT).
+version `v2.3.1` (commit `f05b766591731551dce6053a1674e8d76ad566c0`, MIT).
 Created 2026-08-15; this workflow may lag behind upstream releases. Upstream
 license and attribution are recorded in [NOTICE.md](NOTICE.md).
 
 ## Fidelity
 > **Port-side renames of upstream rules** (for upstream claim tracing): `concat_interval_gvcfs_stage` → `concat_interval_gvcfs` / `concat_interval_gvcfs_long`; `concat_interval_vcfs_stage` → `concat_interval_vcfs` / `concat_interval_vcfs_long`; `drop_indel_SNPs` → `postprocess_drop_indel_snps` / `postprocess_drop_indel_snps_long`. The commercial families (see Excluded) cover: `parabricks_haplotypecaller`, `parse_sentieon_stats`, `sentieon_combine_gvcf`, `sentieon_haplotyper` (plus the `sentieon_dedup`/`sentieon_*` gate rules).
 
+
+### v2.3.1 refresh (2026-12-14)
+
+Delta from `v2.3.0 @ 445797b` (`compare v2.3.0...v2.3.1`, tag commit `f05b766`), adopted or declined per area with upstream-file evidence:
+
+| Area (upstream file) | Verdict | Evidence |
+|---|---|---|
+| QC `plink` rule (`workflow/modules/qc/Snakefile`) | adopted | second plink2 call passes `--pca $PCS --grm-maf $GRM_MAF`; `GRM_MAF` is the rounded-up `0.25/sqrt(N)` floor (`awk 'BEGIN { printf "%.6f", int(0.25 / sqrt(n) * 1e6 + 1) / 1e6 }'`), needed because plink2 2.0.0b1 refuses a PCA containing variants below it while QC keeps SNPs down to MAF 0.01; `PCS = min(qc_pca_dims, N-1)` reproduces upstream's `min(N-1, 10)` at the default `qc_pca_dims = 10` (deviation 16). The N<3 failure text is upstream's v2.3.0–v2.3.1 text (`modules.qc.*` keys), correcting a pre-existing port divergence rather than a v2.3.1 delta. The shell runs under `set -euo pipefail` (upstream's strict Snakemake shell) and computes `GRM_MAF` under `LC_ALL=C`, so a failed plink2 cannot be masked and a comma-decimal host locale cannot produce an invalid `--grm-maf` |
+| QC plink env (`workflow/modules/qc/envs/plink.yml`) | adopted | `plink2 >=2.0.0b1` (the release that added `--grm-maf`), `plink` unchanged |
+| `fastp` temp trimmed reads (`workflow/rules/fastq.smk`) | adopted | `results/filtered_fastqs/..._1/2.fastq.gz` are temp; the JSON is kept. Ported as rule-level `temporary = true` + `protected_output = [JSON]` (deviation 15) |
+| `genmap_index` temp index (`workflow/rules/callable_sites.smk`) | adopted | `temporary = true`; only `genmap_mappability` reads the index, and the mappability bedgraph is retained |
+| GenomicsDB archives temporary (`joint_gvcf.smk`, `joint_gvcf_intervals.smk`) | adopted, gated | cohort `results/gatk_genomics_db/` + `.tar` and per-shard `L{db_interval}.tar` are declared `temporary = true`; the source gVCFs are kept. The engine's sweep requires every DAG dependent to complete, and the when-false short/long genotyper twin never does, so these archives are currently retained (deviation 18; fastp/genmap_index prune normally) |
+| EXIT-trap `\|\| true` hardening (`#366`, 9 upstream files) | not ported | upstream guards NFS `rm -rf` cleanup failures so a finished job is not failed by its trap; the port's traps remove job-private `mktemp` directories and this refresh is limited to the QC fix and temp markers (deviation 17) |
+| Tests / changelog / website docs (`tests/*`, `website/*`, `pyproject.toml`) | not-applicable | upstream test-suite, packaging and docs surfaces; the port's equivalents are `test/run.sh`, `metadata.json` and this README. The `contigs4admixture.py` delta is `open()` mode/style only — behavior is already identical. The `callable_coverage_thresholds.py` `zip(..., strict=True)` hardening is adopted, so the verbatim script stays byte-identical to v2.3.1 |
 
 ### v2.3.0 re-port (2026-11-19)
 
@@ -251,7 +288,8 @@ Delta from the `v2.2 @ e0e7a947` baseline (`compare v2.2...v2.3.0`, 7 commits), 
 | Sentieon / Parabricks deltas (`sentieon.smk`, `parabricks.smk` touched by 2.3.0) | declined | commercial families stay `not_applicable` (see Excluded and `metadata.excluded`) |
 | Packaging/docs surfaces (`pixi.lock`, `pyproject.toml`, `run-*.sh`, `tests/*`, `website/*`) | not-applicable | upstream packaging/CI/docs; the port's equivalents are `envs/*.yaml`, `test/run.sh` and this README |
 
-108 rules ported from upstream v2.3.0 (up from 89 at v2.2), covering every branch that
+108 rules ported from upstream v2.3.1 (up from 89 at v2.2; v2.3.1 changes no
+rule set), covering every branch that
 can be expressed in oxo-flow's DAG. Commands are ported verbatim
 (same flags, same output paths); upstream's snakemake `{{...}}` shell escaping
 is unwrapped to literal braces, and snakemake `{params.*}`/`{resources.*}`
@@ -310,7 +348,7 @@ plan unchanged.
 | `mappability_bed` | `mappability_bed` | awk, bedtools | identical score filter + `-d 100` merge |
 | `callable_sites_bed` | `callable_sites_bed` | bedtools | identical sort/merge of coverage + mappability BEDs |
 | postprocess module (`filter_individuals`, `basic_filter`, `update_bed`, `strict_filter`, `subset_snps`, `subset_indels`, `drop_indel_SNPs`) | `postprocess_filter_individuals` … `postprocess_drop_indel_snps` | bcftools 1.23, awk, bedtools, tabix | identical commands; `scripts/write_include_samples.py` for the sample list; AF upper bound computed as `1 - maf` (upstream `1-{params.maf}`) |
-| qc module (`contig_map`, `vcftools_individuals`, `subsample_snps`, `prepare_plink_inputs`, `copy_qc_report`, `plink`, `setup_admixture`, `admixture`, `generate_coords_file`, `qc_dashboard`) | `qc_contig_map` … `qc_dashboard` | vcftools 0.1.16, bcftools 1.23, plink2/plink, admixture, R | identical commands; logic ported to `scripts/contig_map.py`, `vcftools_individuals.py`, `prepare_plink_inputs.py`, `contigs4admixture.py`, `generate_coords.py`, `qc_dashboard_render.R`. `generate_coords_file` reads the optional `sample_metadata` CSV (lat/long) into `results/qc/coords.txt`, consumed by the dashboard's terrain-map panel when `qc_google_api_key` is set; without metadata it writes the empty placeholder (upstream's own else branch) so the panel just prints its placeholder text |
+| qc module (`contig_map`, `vcftools_individuals`, `subsample_snps`, `prepare_plink_inputs`, `copy_qc_report`, `plink`, `setup_admixture`, `admixture`, `generate_coords_file`, `qc_dashboard`) | `qc_contig_map` … `qc_dashboard` | vcftools 0.1.16, bcftools 1.23, plink2 ≥2.0.0b1/plink, admixture, R | identical commands; logic ported to `scripts/contig_map.py`, `vcftools_individuals.py`, `prepare_plink_inputs.py`, `contigs4admixture.py`, `generate_coords.py`, `qc_dashboard_render.R`. `qc_plink` includes v2.3.1's `--grm-maf 0.25/sqrt(N)` floor and `min(N-1, qc_pca_dims)` PCA dimensions. `generate_coords_file` reads the optional `sample_metadata` CSV (lat/long) into `results/qc/coords.txt`, consumed by the dashboard's terrain-map panel when `qc_google_api_key` is set; without metadata it writes the empty placeholder (upstream's own else branch) so the panel just prints its placeholder text |
 | `setup` / `download_reads` / `map_samples` / `call_variants` / `qc_report` / `callable_sites` / `gvcfs` (Snakefile aggregation targets) | n/a | — | Snakemake target rules, no commands of their own |
 
 ### Remaining exclusions
@@ -339,21 +377,33 @@ plan unchanged.
 13. **Long-contig mode gates on a side-effect flag file**: `resolve_long_contig_mode` writes a fixed-path flag (`results/reference/.long_contig.flag`) and every `*_long` rule is gated on it (`depends_on = ["resolve_long_contig_mode"]`); the short rules carry the negated gate. Engine gotcha: a `when` containing `wildcard.` is evaluated at PLAN time for DAG morphing, when the flag does not exist yet — a plan-level long rule would be dropped from the plan entirely. Plan-level long rules therefore avoid `wildcard.` in `when`: `concat_interval_gvcfs_long` gates on `{meta.input_type} != 'gvcf'` (baked per instance at expansion time, no `wildcard.` reference), so its `file_exists(...)` gate is evaluated at execution time. Rules instantiated at run time via `output_pattern` (per-interval HC long, db import long, genotype long) are unaffected. The `when` evaluator does not expand `{config.x}` inside `file_exists()`, hence the fixed flag path. Changing the reference or `long_contig_mode` between runs requires a fresh run directory (standard checkpoint semantics).
 14. **GATK cannot read `.csi`-indexed VCFs** (verified with GATK 4.6.2.0: VariantFiltration and GenomicsDBImport reject `.csi`, accepting `.tbi`/`.idx`; GATK also silently writes no index for `-O x.vcf.gz` on long contigs). Upstream's long-mode `variant_filtration` feeds `raw.vcf.gz` + `.csi` to GATK and fails; the port's `variant_filtration_long` converts to plain `.vcf` in-shell (`bcftools view -O v`), filters, and re-indexes with `bcftools index -f -c`. GenomicsDBImport reads the plain work gVCFs via GATK `.idx` (created by `gatk IndexFeatureFile` in `concat_interval_gvcfs_long`); GATK reads plain `.vcf` without any index for streaming tools, but db import strictly requires `.idx`. Memory: the port mirrors upstream's default GATK heap (`-Xmx7000m` = upstream profile `mem_mb_reduced: attempt * 7000`). A fully homozygous-reference interval over a contig at the CSI limit can exhaust this heap at gVCF finalization (GATK materializes the whole hom-ref block's depth array for `getMedianDP`; a 600 Mb hom-ref block peaks around 7.2 GB and dies with `OutOfMemoryError` at the default heap — verified live, upstream-inherited since upstream assigns whole contigs to intervals too, `BALANCING_WITHOUT_INTERVAL_SUBDIVISION`). Raise `-Xmx` in the two interval HaplotypeCaller rules (short and long) for such references. The postprocess module is bcftools-only, so its long mode needs no GATK workaround: the `*_long` twins produce and consume `.csi` directly. Two long-chain fixes on top of PR #17: `concat_interval_gvcfs_long` and `concat_interval_vcfs_long` stage bgzip-compressed, indexed copies of the plain per-interval gVCFs / per-shard VCFs in `results/{gvcfs,vcfs}/work/` before concatenating — `bcftools concat` cannot read the plain `.g.vcf`/`.vcf` files the long HaplotypeCaller and GenotypeGVCFs emit (GATK `.idx` convention). One long-chain fix on top of PR #17: `concat_interval_gvcfs_long` stages bgzip-compressed, indexed copies of the plain per-interval gVCFs in `results/gvcfs/work/` before concatenating — `bcftools concat` cannot read the plain `.g.vcf` files the long HaplotypeCaller emits.
 
+15. **Upstream `temp()` maps to the engine's `temporary = true`, not `temp_output`**: in oxo-flow 0.35.0 `temp_output` removes files only when a rule **fails** (failure-only cleanup), while `temporary = true` is the success-path sweep after every dependent completes. The port therefore uses `temporary = true` for `fastp`/`fastp_srr` trimmed reads, `genmap_index`, and the cohort/per-shard GenomicsDB archives. `temporary` is rule-level, so the fastp JSON — which upstream keeps and `collect_fastp_stats` rereads on a rerun — is declared `protected_output`; the sweep skips protected outputs, and so does `oxo-flow clean`. This needs an engine that honors `protected_output` in the end-of-run sweep (oxo-flow ≥ 0.29.0): on older engines the JSON would be swept, and a later rerun that needs `collect_fastp_stats` would regenerate fastp. Leaf temporary rules keep their outputs; none of the fastp/genmap rules is a leaf when its branch is enabled. With `[engine]` disk thresholds configured the sweep only runs under disk pressure; this workflow declares none, so the sweep runs unconditionally, subject to its all-dependents-completed gate (deviation 18). This refresh converts only the four v2.3.1 markers; the port's earlier `temp_output` declarations (raw BAMs, `bam_stats`, `mosdepth`, …) and upstream's pre-v2.3.1 `temp()` on `download_sra` FASTQs predate it and are not converted — auditing them is a follow-up.
+16. **`qc_pca_dims` knob kept**: upstream hardcodes 10 PCs (`min(N-1, 10)`); the port keeps `qc_pca_dims` (default 10, byte-identical to upstream) and caps it at `N-1`. Setting it above 10 intentionally diverges.
+17. **Upstream's EXIT-trap `|| true` hardening (#366) is not ported**: a failed cleanup can still fail an otherwise finished rule. The fix is mechanical (`trap '... || true' EXIT`) and is tracked as a follow-up; this refresh is limited to the QC `--grm-maf` fix and the temp markers.
+18. **GenomicsDB temp archives are gated by the short/long twins**: `joint_genomics_db_import[_long]` and `gatk_genomics_db_import_interval[_long]` declare their archives `temporary = true` per upstream, but both the short and long genotyper rules declare the same tar as input. Exactly one twin is enabled by its `when` gate; the other is skipped and never checkpoint-completed, and the engine's sweep/reclaim deletes only when every DAG dependent is completed. A synthetic engine-0.35.0 workflow reproduces this (`temporary rule 'producer' kept: dependents not complete yet (consumer_long)`), so these archives are currently retained. They will prune if the engine treats when-false consumers as satisfied or the long branch moves to a distinct archive path. `fastp`/`fastp_srr` were live-verified to prune; `genmap_index` has a single ungated consumer and its directory sweep was verified by DAG inspection and a synthetic rule-level sweep, not a live GenMap run.
+
 Version pinning: upstream envs declare only `>=` ranges with no lockfile;
 exact pins (fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, bcftools
-1.23, sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16, plink2) were resolved
-from bioconda/conda-forge at port time (2026-08-15). Upstream default-profile
-thread overrides (fastp 6, bwa_mem 16) are runtime knobs; the port keeps the
-rules' own declarations (4 and 8).
+1.23, sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16) were resolved
+from bioconda/conda-forge at port time (2026-08-15); `plink2` follows
+upstream's v2.3.1 floor `>=2.0.0b1` (required for `--grm-maf`). Upstream
+default-profile thread overrides (fastp 6, bwa_mem 16) are runtime knobs;
+the port keeps the rules' own declarations (4 and 8).
 
 ## Test
 
-Run the acceptance suite (validate + lint + dry-run) against the committed
-fixture data:
+Run the acceptance suite (validate + lint + dry-run, plus regressions for
+the v2.3.1 `--grm-maf` shell, the plink2 env floor and the temp markers)
+against the committed fixture data:
 
 ```bash
 bash test/run.sh
 ```
+
+The temp-marker checks need Python 3.11+ (`tomllib`). CI's pinned 0.16
+engine runs the synthetic twin/control sweep regression, but its sweep
+ignores wildcard `protected_output` patterns; protected-output sweep
+semantics were live-verified on engine 0.35.0.
 
 ## License
 

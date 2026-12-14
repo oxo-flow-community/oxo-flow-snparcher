@@ -1,4 +1,4 @@
-# snpArcher (harvardinformatics/snparcher @ v2.3.0) — oxo-flow port
+# snpArcher (harvardinformatics/snparcher @ v2.3.1) — oxo-flow port
 #
 # Default-parameters main execution path:
 #   sample sheet (FASTQ inputs) -> fastp (read trimming/filtering)
@@ -39,8 +39,8 @@
 
 [workflow]
 name = "snparcher"
-version = "2.3.0"
-description = "Variant calling for non-model organisms — fastp, BWA-MEM, GATK HaplotypeCaller. oxo-flow port of harvardinformatics/snparcher v2.3.0."
+version = "2.3.1"
+description = "Variant calling for non-model organisms — fastp, BWA-MEM, GATK HaplotypeCaller. oxo-flow port of harvardinformatics/snparcher v2.3.1."
 author = "oxo-flow-community"
 # Optional per-sample metadata table (TSV/CSV/JSON keyed by sample id, see
 # README "Per-sample mark_duplicates override"): a `mark_duplicates` column
@@ -261,6 +261,13 @@ output = [
     "results/filtered_fastqs/{sample}/{sample}/{library}_2.fastq.gz",
     "results/fastp/{sample}/{sample}/{library}.json",
 ]
+# v2.3.1: the trimmed reads are a full copy of the input and only mapping
+# reads them, so they are temporary. temporary=true sweeps every output of
+# the rule once all dependents finish, so protect the JSON: upstream keeps
+# it, and collect_fastp_stats rereads it on a rerun (otherwise fastp would
+# rerun just to rebuild it).
+temporary = true
+protected_output = ["results/fastp/{sample}/{sample}/{library}.json"]
 when = "wildcard.input_type == 'fastq'"
 log = "logs/fastp/{sample}.txt"
 shell = """
@@ -561,6 +568,9 @@ output = [
     "results/filtered_fastqs/{sample}/{sample}/{library}_2.fastq.gz",
     "results/fastp/{sample}/{sample}/{library}.json",
 ]
+# v2.3.1 temp marker, as in fastp: trimmed reads temporary, JSON protected.
+temporary = true
+protected_output = ["results/fastp/{sample}/{sample}/{library}.json"]
 when = "wildcard.input_type == 'srr'"
 log = "logs/fastp_srr/{sample}.txt"
 shell = """
@@ -1255,7 +1265,11 @@ when = "config.intervals_enabled && config.joint_genotyping_enabled && config.va
 output = [
     "results/gatk_genomics_db/L{db_interval}.tar",
 ]
-temp_output = ["results/gatk_genomics_db/L{db_interval}.tar"]
+# v2.3.1: the per-shard tar is temporary upstream; the gVCFs it is built
+# from are kept. The short/long genotyper twins both declare it as input and
+# the when-false twin never completes, so the engine's sweep currently
+# retains it (README deviation 18).
+temporary = true
 log = "logs/gatk_genomics_db_import_interval/{db_interval}.txt"
 shell = """
 : > {log}
@@ -1306,7 +1320,11 @@ when = "config.intervals_enabled && config.joint_genotyping_enabled && config.va
 output = [
     "results/gatk_genomics_db/L{db_interval}.tar",
 ]
-temp_output = ["results/gatk_genomics_db/L{db_interval}.tar"]
+# v2.3.1: the per-shard tar is temporary upstream; the gVCFs it is built
+# from are kept. The short/long genotyper twins both declare it as input and
+# the when-false twin never completes, so the engine's sweep currently
+# retains it (README deviation 18).
+temporary = true
 depends_on = ["resolve_long_contig_mode"]
 log = "logs/gatk_genomics_db_import_interval_long/{db_interval}.txt"
 shell = """
@@ -2205,7 +2223,11 @@ output = [
     "results/gatk_genomics_db",
     "results/gatk_genomics_db.tar",
 ]
-temp_output = ["results/gatk_genomics_db"]
+# v2.3.1: the workspace and its tar are both temporary upstream; the gVCFs
+# they are built from are kept. The short/long genotyper twins both declare
+# this tar as input and the when-false twin never completes, so the engine's
+# all-dependents-completed sweep currently retains both (README deviation 18).
+temporary = true
 log = "logs/joint_genomics_db_import.txt"
 shell = """
 : > {log}
@@ -2262,7 +2284,11 @@ output = [
     "results/gatk_genomics_db",
     "results/gatk_genomics_db.tar",
 ]
-temp_output = ["results/gatk_genomics_db"]
+# v2.3.1: the workspace and its tar are both temporary upstream; the gVCFs
+# they are built from are kept. The short/long genotyper twins both declare
+# this tar as input and the when-false twin never completes, so the engine's
+# all-dependents-completed sweep currently retains both (README deviation 18).
+temporary = true
 depends_on = ["resolve_long_contig_mode"]
 log = "logs/joint_genomics_db_import_long.txt"
 shell = """
@@ -3126,6 +3152,8 @@ description = "Create genmap index for mappability calculation"
 input = ["results/reference/{config.reference_name}.fa.gz"]
 when = "config.callable_sites_enabled"
 output = ["results/callable_sites/genmap_index"]
+# v2.3.1: several GB for a large genome, and only genmap_mappability reads it.
+temporary = true
 log = "logs/genmap_index.txt"
 shell = """
 set -euo pipefail
@@ -3699,6 +3727,9 @@ output = [
 ]
 log = "logs/qc/plink.txt"
 shell = """
+# Upstream's Snakemake shell runs with errexit/pipefail; keep a failed
+# plink2, awk or plink from being masked by the final command's exit status.
+set -euo pipefail
 # v2.3.0: drop sparse samples first, so the number of PCs can follow the
 # number of samples left: plink2 cannot compute more than samples - 1.
 plink2 --vcf {input[0]} --memory {effective_memory_mb} --out results/qc/plink \\
@@ -3709,14 +3740,19 @@ plink2 --vcf {input[0]} --memory {effective_memory_mb} --out results/qc/plink \\
 N=$(wc -l < {output[2]})
 if [ "$N" -lt 3 ]; then
     echo "ERROR: QC needs at least 3 samples, but $N remain after the" \\
-        "depth and missingness filters (config.qc_min_depth," \\
-        "config.qc_max_sample_missingness)." | tee -a {log} >&2
+        "depth and missingness filters (modules.qc.min_depth," \\
+        "modules.qc.max_sample_missingness)." | tee -a {log} >&2
     exit 1
 fi
 PCS=$(( N - 1 < {config.qc_pca_dims} ? N - 1 : {config.qc_pca_dims} ))
+# v2.3.1: plink2 refuses a PCA that includes variants with MAF below
+# 0.25 / sqrt(samples), and QC keeps SNPs down to MAF 0.01, so with
+# under 625 samples leave rarer ones out of the PCA (only; KING
+# still sees them). Rounded up: plink2 rejects a lower floor.
+GRM_MAF=$(LC_ALL=C awk -v n="$N" 'BEGIN { printf "%.6f", int(0.25 / sqrt(n) * 1e6 + 1) / 1e6 }')
 plink2 --bfile results/qc/plink --out results/qc/plink \\
-    --pca $PCS --make-king square \\
-    --allow-extra-chr --autosome-num 95 --bad-freqs &>> {log}
+    --pca $PCS --grm-maf $GRM_MAF --make-king square \\
+    --allow-extra-chr --autosome-num 95 --bad-freqs >> {log} 2>&1
 plink --vcf {input[0]} --out results/qc/plink \\
     --vcf-half-call missing \\
     --mind {config.qc_max_sample_missingness} \\

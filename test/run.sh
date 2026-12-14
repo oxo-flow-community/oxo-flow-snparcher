@@ -55,4 +55,149 @@ rm -rf "$md"
 echo "==> debug: expanded commands contain no literal {wildcards}"
 "$OXO" debug main.oxoflow 2>&1 | grep -q '{sample}' && { echo "unexpanded wildcards in debug output"; exit 1; } || true
 
+echo "==> qc_plink v2.3.1 shell (--grm-maf floor, PCS cap, 3-sample floor)"
+qcdbg=$(mktemp)
+"$OXO" debug main.oxoflow -r qc_plink > "$qcdbg" 2>&1
+grep -qF -- '--grm-maf $GRM_MAF' "$qcdbg" || { echo "qc_plink does not pass --grm-maf to plink2"; rm -f "$qcdbg"; exit 1; }
+grep -qF 'GRM_MAF=$(LC_ALL=C awk -v n="$N"' "$qcdbg" || { echo "qc_plink does not compute a locale-safe GRM_MAF from N"; rm -f "$qcdbg"; exit 1; }
+grep -qF 'int(0.25 / sqrt(n) * 1e6 + 1) / 1e6' "$qcdbg" || { echo "GRM_MAF is not the upstream rounded-up 0.25/sqrt(n) floor"; rm -f "$qcdbg"; exit 1; }
+grep -qF 'set -euo pipefail' "$qcdbg" || { echo "qc_plink does not fail fast on plink2/awk errors"; rm -f "$qcdbg"; exit 1; }
+grep -qF 'PCS=$(( N - 1 < 10 ? N - 1 : 10 ))' "$qcdbg" || { echo "qc_plink PCS is not capped at 10 (qc_pca_dims default)"; rm -f "$qcdbg"; exit 1; }
+grep -qF 'QC needs at least 3 samples' "$qcdbg" || { echo "qc_plink lost the upstream 3-sample floor"; rm -f "$qcdbg"; exit 1; }
+grep -qF 'modules.qc.min_depth' "$qcdbg" || { echo "qc_plink N<3 message does not name upstream config keys"; rm -f "$qcdbg"; exit 1; }
+
+# Split the expanded shell into the three tool invocations and check the
+# flags each one must (and must not) carry.
+first_plink2=$(sed -n '/^plink2 --vcf /,/^N=/p' "$qcdbg")
+second_plink2=$(sed -n '/^plink2 --bfile /,/^plink --vcf/p' "$qcdbg" | sed '$d')
+plink_call=$(sed -n '/^plink --vcf /,/^$/p' "$qcdbg")
+grep -qF -- '--mind 0.49' <<<"$first_plink2" || { echo "first plink2 call lost --mind"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--make-bed' <<<"$first_plink2" || { echo "first plink2 call lost --make-bed"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--const-fid &> logs/qc/plink.txt' <<<"$first_plink2" || { echo "first plink2 call lost --const-fid"; rm -f "$qcdbg"; exit 1; }
+! grep -qF -- '--pca' <<<"$first_plink2" || { echo "first plink2 call must not run --pca"; rm -f "$qcdbg"; exit 1; }
+! grep -qF -- '--bad-freqs' <<<"$first_plink2" || { echo "first plink2 call must not pass --bad-freqs"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--bad-freqs' <<<"$second_plink2" || { echo "second plink2 call lost --bad-freqs"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--make-king square' <<<"$second_plink2" || { echo "second plink2 call lost --make-king square"; rm -f "$qcdbg"; exit 1; }
+grep -qF -- '--distance square' <<<"$plink_call" || { echo "plink call lost --distance square"; rm -f "$qcdbg"; exit 1; }
+rm -f "$qcdbg"
+
+echo "==> qc_plink env requires plink2 >=2.0.0b1 (--grm-maf)"
+grep -qE '^[[:space:]]*-[[:space:]]*plink2[[:space:]]*>=[[:space:]]*2\.0\.0b1[[:space:]]*$' envs/qc_plink.yaml || { echo "envs/qc_plink.yaml does not pin plink2 >=2.0.0b1"; exit 1; }
+grep -qE '^[[:space:]]*-[[:space:]]*plink[[:space:]]*$' envs/qc_plink.yaml || { echo "envs/qc_plink.yaml lost plink"; exit 1; }
+
+echo "==> v2.3.1 temporary markers (temporary=true; fastp JSON protected)"
+python3 -I - <<'PY'
+"""Assert the v2.3.1 temp markers map to oxo-flow's success-path temporary flag.
+
+Engine 0.35.0's temp_output removes files only when the rule FAILS; temporary
+is the success-path sweep (after every dependent completes). A rule-level
+temporary deletes all outputs, so fastp's JSON -- which upstream keeps and
+collect_fastp_stats rereads -- is declared protected_output.
+"""
+import sys
+
+try:
+    import tomllib
+except ModuleNotFoundError:
+    sys.exit("test/run.sh needs Python 3.11+ (tomllib) for the temp-marker checks")
+
+with open("main.oxoflow", "rb") as handle:
+    rules = {rule["name"]: rule for rule in tomllib.load(handle)["rules"]}
+
+
+def require(name, condition, message):
+    if not condition:
+        sys.exit(f"{name}: {message}")
+
+
+def require_temporary(name):
+    rule = rules[name]
+    require(name, rule.get("temporary") is True, "expected temporary = true")
+    require(
+        name,
+        "temp_output" not in rule,
+        "temp_output is failure-only cleanup in engine 0.35.0; use temporary = true",
+    )
+
+
+for name in ("fastp", "fastp_srr"):
+    rule = rules[name]
+    require_temporary(name)
+    require(
+        name,
+        "results/fastp/{sample}/{sample}/{library}.json" in rule.get("protected_output", []),
+        "fastp JSON must be protected_output: upstream keeps it and collect_fastp_stats rereads it",
+    )
+
+require_temporary("genmap_index")
+for name in ("joint_genomics_db_import", "joint_genomics_db_import_long"):
+    rule = rules[name]
+    require_temporary(name)
+    require(
+        name,
+        {"results/gatk_genomics_db", "results/gatk_genomics_db.tar"} <= set(rule["output"]),
+        "both the GenomicsDB directory and its tar must be outputs",
+    )
+for name in ("gatk_genomics_db_import_interval", "gatk_genomics_db_import_interval_long"):
+    rule = rules[name]
+    require_temporary(name)
+    require(
+        name,
+        "results/gatk_genomics_db/L{db_interval}.tar" in rule["output"],
+        "the per-shard GenomicsDB tar must be the output",
+    )
+PY
+
+echo "==> temp sweep gate: a when-false twin keeps the producer's temporary output"
+# README deviation 18: the short/long genotyper twins both depend on the
+# GenomicsDB archive, and the skipped twin never completes, so the sweep
+# retains the archive. This synthetic workflow pins that engine behaviour;
+# if it ever changes, the deviation (and the port's expectations) can change.
+twin=$(mktemp -d)
+cat > "$twin/twin.oxoflow" <<'EOF'
+[workflow]
+name = "twin_gate"
+
+[[rules]]
+name = "producer"
+input = []
+output = ["out/archive"]
+temporary = true
+shell = "mkdir -p out && echo archive > out/archive"
+
+[[rules]]
+name = "consumer_short"
+input = ["out/archive"]
+output = ["out/short.txt"]
+when = "true"
+shell = "cp out/archive out/short.txt"
+
+[[rules]]
+name = "consumer_long"
+input = ["out/archive"]
+output = ["out/long.txt"]
+when = "false"
+shell = "cp out/archive out/long.txt"
+
+[[rules]]
+name = "pruned_producer"
+input = []
+output = ["out/pruned"]
+temporary = true
+shell = "echo pruned > out/pruned"
+
+[[rules]]
+name = "pruned_consumer"
+input = ["out/pruned"]
+output = ["out/pruned.txt"]
+shell = "cp out/pruned out/pruned.txt"
+EOF
+"$OXO" run --no-color --workdir "$twin" "$twin/twin.oxoflow" > "$twin/run.log" 2>&1 || { echo "synthetic twin workflow failed"; rm -rf "$twin"; exit 1; }
+test -f "$twin/out/short.txt" || { echo "synthetic twin's active consumer did not run"; rm -rf "$twin"; exit 1; }
+test ! -e "$twin/out/long.txt" || { echo "when-false twin consumer ran"; rm -rf "$twin"; exit 1; }
+test -f "$twin/out/pruned.txt" || { echo "synthetic sweep control consumer did not run"; rm -rf "$twin"; exit 1; }
+test ! -e "$twin/out/pruned" || { echo "temporary sweep is inactive in the synthetic workflow; the twin assertion would be vacuous"; rm -rf "$twin"; exit 1; }
+test -f "$twin/out/archive" || { echo "engine now prunes a temporary output with a pending when-false dependent; update README deviation 18"; rm -rf "$twin"; exit 1; }
+rm -rf "$twin"
+
 echo "PASS"
