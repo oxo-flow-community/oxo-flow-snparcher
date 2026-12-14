@@ -2,8 +2,8 @@ oxo-flow-snparcher
 Copyright (c) 2026 oxo-flow-community
 
 This pipeline is a port of harvardinformatics/snparcher
-(https://github.com/harvardinformatics/snparcher), version v2.3.0
-(commit 445797b54273f1feb28556e134bea3e616bc321d), authored by
+(https://github.com/harvardinformatics/snparcher), version v2.3.1
+(commit f05b766591731551dce6053a1674e8d76ad566c0), authored by
 Harvard Informatics.
 
 Licensed under the Apache License, Version 2.0 (the "License");
