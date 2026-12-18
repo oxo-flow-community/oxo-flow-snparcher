@@ -429,6 +429,16 @@ def _set_small_model_config(
     installed_small_model = _DV_SMALL_MODELS.get(_MODEL_TYPE.value)
     if installed_small_model and os.path.exists(installed_small_model):
       special_args['trained_small_model_path'] = installed_small_model
+  elif model_ckpt_json and os.path.exists(model_ckpt_json):
+    # A customized base-model JSON may still reference the container path
+    # /opt/smallmodels/...; map it into the installed package data too.
+    with open(model_ckpt_json, encoding='utf-8') as f:
+      info = json.load(f)
+    small = info.get('flags_for_calling', {}).get('trained_small_model_path')
+    if small and small.startswith('/opt/smallmodels/'):
+      mapped = os.path.join(_DV_DATA_DIR, small[len('/opt/'):])
+      if os.path.exists(mapped):
+        special_args['trained_small_model_path'] = mapped
   if _EMIT_VCF_BY_SMALL_MODEL_GQ_VALUES.value:
     special_args['small_model_emit_all_candidates'] = True
 

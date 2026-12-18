@@ -75,9 +75,30 @@ cd oxo-flow-snparcher
   runtime; oxo-flow creates the environments on first run. The DeepVariant
   branch uses `envs/deepvariant.yaml`: DeepVariant 1.10.0 prebuilt release
   binaries and models are fetched at environment-build time from Google's
-  public GCS bucket (pinned by GCS generation and md5), with TensorFlow
-  2.16.1 + tf-keras 2.16.0 and bioconda samtools/bcftools 1.15.1. No
-  container runtime is needed.
+  public GCS bucket (pinned by GCS generation and md5; helper bundle
+  `envs/_tools/deepvariant_1_10_0`), with Python 3.10.14, TensorFlow 2.16.1,
+  tf-keras 2.16.0, Keras 3.5.0, JAX/jaxlib 0.4.30, ml-dtypes 0.3.2
+  (upstream's JAX 0.4.35 needs ml-dtypes>=0.4 while TF 2.16.1 pins
+  ~=0.3.1, so 0.4.30 is the compatible JAX), etils 1.7.0, intervaltree
+  3.1.0, ml_collections 0.1.1, psutil 5.9.8, pandas 1.3.4, scikit-learn
+  1.0.2, pysam 0.20.0, Pillow 9.5.0, altair 5.5.0, jsonschema 4.17.3,
+  ipython 8.22.2, protobuf 4.21.9, and bioconda samtools/bcftools 1.15.1,
+  parallel 20260922, unzip 6.0, crcmod 1.7. The launcher extracts each
+  verified zipapp with Python (never invoking its `/usr/bin/python3` stub)
+  and runs the entry script with the env's `sys.executable`; no container
+  runtime or runtime network is needed.
+  **Known host blocker:** the official 1.10.0 native modules (`_message.so`,
+  `examples_from_stream.so`) require GLIBC >= 2.34. The bench host is Rocky
+  Linux 8 / glibc 2.28: the env builds and its Python stack imports, and the
+  pure-Python `runtime_by_region_vis --help` and `run_deepvariant --help`
+  work, but the four native-bearing entrypoints (`make_examples`,
+  `call_variants`, `postprocess_variants`, `vcf_stats_report`) exit with an
+  explicit GLIBC >= 2.34 message instead of failing opaquely. Run this
+  opt-in branch on a glibc >= 2.34 host, or build DeepVariant 1.10.0 from
+  source against the host glibc.
+  A `# helper-bundle-sha256` line in `envs/deepvariant.yaml` (checked by
+  `test/run.sh`) makes any edit under `envs/_tools/deepvariant_1_10_0`
+  invalidate the bench env key.
 
 ## Usage
 
@@ -389,9 +410,14 @@ Version pinning: upstream envs declare only `>=` ranges with no lockfile;
 exact pins (fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, bcftools
 1.23, sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16) were resolved
 from bioconda/conda-forge at port time (2026-08-15); `plink2` follows
-upstream's v2.3.1 floor `>=2.0.0b1` (required for `--grm-maf`). Upstream
-default-profile thread overrides (fastp 6, bwa_mem 16) are runtime knobs;
-the port keeps the rules' own declarations (4 and 8).
+upstream's v2.3.1 floor `>=2.0.0b1` (required for `--grm-maf`). The
+DeepVariant env pins its complete Python stack (TF 2.16.1, tf-keras 2.16.0,
+Keras 3.5.0, JAX 0.4.30, etils, intervaltree, ml_collections, psutil, etc.),
+its wheel build backend (`setuptools==70.3.0`, `wheel==0.44.0`) and its GCS
+artifact manifest (`artifacts.json`: generation + md5 per object); its
+helper-bundle SHA-256 is embedded in the spec so `_tools` edits change the
+bench env hash. Upstream default-profile thread overrides (fastp 6, bwa_mem
+16) are runtime knobs; the port keeps the rules' own declarations (4 and 8).
 
 ## Test
 
