@@ -1,0 +1,136 @@
+# DeepVariant 1.10.0 per-sample gVCF calling (variant_tool = "deepvariant").
+#
+# Replaces docker = "google/deepvariant:1.10.0". The upstream release image is
+# Python 3.10 + TensorFlow 2.16.1 + tf-keras 2.16.0 + JAX/Keras small-model
+# runtime (upstream run-prereq.sh), with bioconda samtools/bcftools 1.15.1
+# (google/deepvariant v1.10.0 Dockerfile). The Python stack is installed from
+# pinned PyPI wheels exactly as upstream run-prereq.sh does; conda supplies
+# Python, the htslib tools, parallel and unzip. bioconda's deepvariant=1.10.0
+# package is wrappers-only (its recipe comments out the binary/model install),
+# so the prebuilt release binaries and all seven savedmodels are fetched from
+# Google's public GCS bucket by the repo-local installer at environment-build
+# time (pinned GCS generation + md5).
+#
+# NOTE: the official 1.10.0 prebuilt binaries need GLIBC >= 2.34; the bench
+# host (Rocky 8, glibc 2.28) cannot load them (see README).
+# helper-bundle-sha256: 666150b13f7c3f1a3c32588e217c79cdd196137d91dd57cacd398129cce58e05
+name: deepvariant
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10.14
+  - samtools=1.15.1=h6899075_1
+  - bcftools=1.15.1=hfe4b78e_1
+  - parallel=20260922=hd8ed1ab_0
+  - unzip=6.0=hb03c661_4
+  - crcmod=1.7
+  - pip=24.3.1
+  - pip:
+      # Repo-local installer (relative to this spec's directory, which is the
+      # working directory conda uses for pip): fetches the pinned official
+      # DeepVariant 1.10.0 prebuilt binaries + models and installs the
+      # run_deepvariant/make_examples/... entry points on PATH.
+      - ./_tools/deepvariant_1_10_0
+      - tensorflow==2.16.1
+      - tf-keras==2.16.0
+      - keras==3.5.0
+      # Upstream run-prereq installs jax==0.4.35 sequentially after TF 2.16.1
+      # (upgrading ml-dtypes to >=0.4.0 past TF's ~=0.3.1 metadata pin). A
+      # single pip resolution cannot satisfy both, so pin jax 0.4.30, the last
+      # release accepting ml-dtypes>=0.2.0, together with ml-dtypes 0.3.2.
+      - jax==0.4.30
+      - jaxlib==0.4.30
+      - ml-dtypes==0.3.2
+      - numpy==1.26.4
+      - scipy==1.14.0
+      - protobuf==4.21.9
+      - absl-py==2.1.0
+      - etils==1.7.0
+      - intervaltree==3.1.0
+      - ml_collections==0.1.1
+      - psutil==5.9.8
+      - pandas==1.3.4
+      - scikit-learn==1.0.2
+      - pysam==0.20.0
+      - Pillow==9.5.0
+      - altair==5.5.0
+      - jsonschema==4.17.3
+      - ipython==8.22.2
+      - contextlib2==21.6.0
+      - sortedcontainers==2.1.0
+      - mock==5.1.0
+      - PyYAML==6.0.2
+      # Upstream run-prereq also installs clu==0.0.9, which no DeepVariant
+      # 1.10.0 script imports (verified across all zipapp payloads); it pulls
+      # flax/orbax-checkpoint/tensorstore/optax and conflicts with TF 2.16's
+      # ml-dtypes pin, so it is deliberately omitted.
+      - importlib_resources==6.4.5
+      - oauth2client==4.1.3
+      - requests==2.32.3
+      - pyasn1==0.4.8
+      - six==1.16.0
+      - joblib==1.4.2
+      - google-api-python-client==2.187.0
+      - google-auth==2.47.0
+      - google-auth-httplib2==0.3.0
+      - httplib2==0.31.0
+      - markupsafe==2.0.1
+      - typing-extensions==4.12.2
+      - packaging==25.0
+      - pyparsing==3.2.3
+      # Transitive pins matching the materialized env pip freeze.
+      - asttokens==3.0.2
+      - astunparse==1.6.3
+      - attrs==26.1.0
+      - certifi==2026.11.20
+      - charset-normalizer==3.5.3
+      - decorator==5.3.2
+      - exceptiongroup==1.3.2
+      - executing==2.3.0
+      - flatbuffers==26.12.11
+      - gast==0.7.0
+      - google-api-core==2.29.0
+      - google-pasta==0.2.0
+      - googleapis-common-protos==1.73.0
+      - grpcio==1.86.1
+      - h5py==3.16.0
+      - idna==3.22
+      - jedi==0.20.2
+      - jinja2==3.1.6
+      - libclang==18.1.1
+      - markdown==3.10.3
+      - markdown-it-py==4.4.0
+      - matplotlib-inline==0.2.2
+      - mdurl==0.1.2
+      - namex==0.1.0
+      - narwhals==2.30.0
+      - opt-einsum==3.4.0
+      - optree==0.20.0
+      - parso==0.8.8
+      - pexpect==4.9.0
+      - prompt-toolkit==3.0.53
+      - proto-plus==1.27.1
+      - ptyprocess==0.7.0
+      - pure-eval==0.2.4
+      - pyasn1-modules==0.4.1
+      - pygments==2.21.0
+      - pyrsistent==0.20.0
+      - python-dateutil==3.0.0
+      - pytz==2026.6
+      - rich==15.0.0
+      - rsa==4.9.1
+      - stack-data==0.6.3
+      - tensorboard==2.16.2
+      - tensorboard-data-server==0.7.2
+      - tensorflow-io-gcs-filesystem==0.37.1
+      - termcolor==3.3.0
+      - threadpoolctl==3.8.0
+      - traitlets==5.16.1
+      - tzdata==2026.6
+      - uritemplate==4.2.0
+      - urllib3==2.8.1
+      - wcwidth==0.9.6
+      - werkzeug==2.1.2
+      - wrapt==2.5.2
+      - setuptools==70.3.0

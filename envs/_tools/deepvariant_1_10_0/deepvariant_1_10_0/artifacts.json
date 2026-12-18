@@ -1,0 +1,306 @@
+{
+ "version": "1.10.0",
+ "objects": [
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.10.0/DeepVariant-1.10.0/call_variants.zip?generation=1770857449481026",
+   "path": "bin/call_variants.zip",
+   "size": 10039598,
+   "md5": "0Udla+TLfXJKFu2zKkAMWw==",
+   "generation": "1770857449481026"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.10.0/DeepVariant-1.10.0/make_examples.zip?generation=1770857451816396",
+   "path": "bin/make_examples.zip",
+   "size": 10140947,
+   "md5": "BnIUB3ukTmH4VSxrwr0ciw==",
+   "generation": "1770857451816396"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.10.0/DeepVariant-1.10.0/postprocess_variants.zip?generation=1770857452608973",
+   "path": "bin/postprocess_variants.zip",
+   "size": 10051812,
+   "md5": "K3Upb7Ri56IX+Evezf6p3Q==",
+   "generation": "1770857452608973"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.10.0/DeepVariant-1.10.0/runtime_by_region_vis.zip?generation=1770857452903176",
+   "path": "bin/runtime_by_region_vis.zip",
+   "size": 145832,
+   "md5": "g+YnB033/9AbIN6u2p3G1g==",
+   "generation": "1770857452903176"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/binaries/DeepVariant/1.10.0/DeepVariant-1.10.0/vcf_stats_report.zip?generation=1770857454137523",
+   "path": "bin/vcf_stats_report.zip",
+   "size": 9943677,
+   "md5": "b/QnOM6ucd3QHRgKSKYjhQ==",
+   "generation": "1770857454137523"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.hybrid.savedmodel/fingerprint.pb?generation=1770670458732400",
+   "path": "models/hybrid_pacbio_illumina/fingerprint.pb",
+   "size": 97,
+   "md5": "cm9YY1VtQULIbPH6X6Tupw==",
+   "generation": "1770670458732400"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.hybrid.savedmodel/model.example_info.json?generation=1770670458806442",
+   "path": "models/hybrid_pacbio_illumina/model.example_info.json",
+   "size": 213,
+   "md5": "zlBxTfXI2UfcM//QrX+UXw==",
+   "generation": "1770670458806442"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.hybrid.savedmodel/saved_model.pb?generation=1770670459137669",
+   "path": "models/hybrid_pacbio_illumina/saved_model.pb",
+   "size": 4508419,
+   "md5": "dkMkKOJgVy9rVJG9MZXT4g==",
+   "generation": "1770670459137669"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.hybrid.savedmodel/variables/variables.data-00000-of-00001?generation=1770670466293643",
+   "path": "models/hybrid_pacbio_illumina/variables/variables.data-00000-of-00001",
+   "size": 87490635,
+   "md5": "MFZcIa9fa+LaK8XAVwansw==",
+   "generation": "1770670466293643"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.hybrid.savedmodel/variables/variables.index?generation=1770670458760298",
+   "path": "models/hybrid_pacbio_illumina/variables/variables.index",
+   "size": 6666,
+   "md5": "jFvtQbyC4185Zso2JeFgSw==",
+   "generation": "1770670458760298"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.masseq.savedmodel/fingerprint.pb?generation=1770670458666397",
+   "path": "models/masseq/fingerprint.pb",
+   "size": 97,
+   "md5": "D6JwvJdPAbcl72nKnDR9ew==",
+   "generation": "1770670458666397"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.masseq.savedmodel/model.example_info.json?generation=1770670458587877",
+   "path": "models/masseq/model.example_info.json",
+   "size": 659,
+   "md5": "XHol8ODqXMCb9niKETYbSg==",
+   "generation": "1770670458587877"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.masseq.savedmodel/saved_model.pb?generation=1770670458841659",
+   "path": "models/masseq/saved_model.pb",
+   "size": 4508419,
+   "md5": "A+Gd6X6pxJUjsAqHS7Z3/A==",
+   "generation": "1770670458841659"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.masseq.savedmodel/variables/variables.data-00000-of-00001?generation=1770670464010231",
+   "path": "models/masseq/variables/variables.data-00000-of-00001",
+   "size": 87494091,
+   "md5": "o+PK8J4UxyVqn8obEUqg6w==",
+   "generation": "1770670464010231"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.masseq.savedmodel/variables/variables.index?generation=1770670458667654",
+   "path": "models/masseq/variables/variables.index",
+   "size": 6641,
+   "md5": "ddz7sIe+l0BnWQMFoVjD0g==",
+   "generation": "1770670458667654"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.ont.savedmodel/fingerprint.pb?generation=1770670458529303",
+   "path": "models/ont_r104/fingerprint.pb",
+   "size": 97,
+   "md5": "JoZonlD6qPFSyxEdjEgXYg==",
+   "generation": "1770670458529303"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.ont.savedmodel/model.example_info.json?generation=1770670458599873",
+   "path": "models/ont_r104/model.example_info.json",
+   "size": 847,
+   "md5": "tXw7R4QYGYCQsg8/LrHkoQ==",
+   "generation": "1770670458599873"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.ont.savedmodel/saved_model.pb?generation=1770670458740373",
+   "path": "models/ont_r104/saved_model.pb",
+   "size": 4508419,
+   "md5": "+bUxiMiiXrEiYwlBJa/P6A==",
+   "generation": "1770670458740373"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.ont.savedmodel/variables/variables.data-00000-of-00001?generation=1770670469524842",
+   "path": "models/ont_r104/variables/variables.data-00000-of-00001",
+   "size": 87495243,
+   "md5": "d+oX4GyWqUT2L2rD51NvXg==",
+   "generation": "1770670469524842"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.ont.savedmodel/variables/variables.index?generation=1770670458543138",
+   "path": "models/ont_r104/variables/variables.index",
+   "size": 6655,
+   "md5": "XfT/yeDwn6Pw60HfaIDP5A==",
+   "generation": "1770670458543138"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.pacbio.savedmodel/fingerprint.pb?generation=1772236114273918",
+   "path": "models/pacbio/fingerprint.pb",
+   "size": 95,
+   "md5": "lfgai5DdVmLGksmg8oMpOA==",
+   "generation": "1772236114273918"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.pacbio.savedmodel/model.example_info.json?generation=1772236113683697",
+   "path": "models/pacbio/model.example_info.json",
+   "size": 976,
+   "md5": "WfV7qZn2EbS/kTwQ60Wn8Q==",
+   "generation": "1772236113683697"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.pacbio.savedmodel/saved_model.pb?generation=1772236114035410",
+   "path": "models/pacbio/saved_model.pb",
+   "size": 4508419,
+   "md5": "dmfCWO0WfP30QF+1hSWXlA==",
+   "generation": "1772236114035410"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.pacbio.savedmodel/variables/variables.data-00000-of-00001?generation=1772236115581191",
+   "path": "models/pacbio/variables/variables.data-00000-of-00001",
+   "size": 87495243,
+   "md5": "IRQoWTeZWodRExifcre4pw==",
+   "generation": "1772236115581191"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.pacbio.savedmodel/variables/variables.index?generation=1772236114504404",
+   "path": "models/pacbio/variables/variables.index",
+   "size": 6653,
+   "md5": "QO8AA4SRjjpfavSWuPb+/Q==",
+   "generation": "1772236114504404"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.rnaseq.savedmodel/fingerprint.pb?generation=1770670458836793",
+   "path": "models/rnaseq/fingerprint.pb",
+   "size": 96,
+   "md5": "JBtQTebXex3K1zsg+aVM3w==",
+   "generation": "1770670458836793"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.rnaseq.savedmodel/model.example_info.json?generation=1770670458763901",
+   "path": "models/rnaseq/model.example_info.json",
+   "size": 307,
+   "md5": "RPIk66NrimyyJkyzqaFNBA==",
+   "generation": "1770670458763901"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.rnaseq.savedmodel/saved_model.pb?generation=1770670459035315",
+   "path": "models/rnaseq/saved_model.pb",
+   "size": 4508419,
+   "md5": "dkMkKOJgVy9rVJG9MZXT4g==",
+   "generation": "1770670459035315"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.rnaseq.savedmodel/variables/variables.data-00000-of-00001?generation=1770670470821348",
+   "path": "models/rnaseq/variables/variables.data-00000-of-00001",
+   "size": 87490635,
+   "md5": "BfzW94waUzeA6HVfTQgYwA==",
+   "generation": "1770670470821348"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.rnaseq.savedmodel/variables/variables.index?generation=1770670458835800",
+   "path": "models/rnaseq/variables/variables.index",
+   "size": 6662,
+   "md5": "B7LEAahEF02yxQ9yJ4ZLZg==",
+   "generation": "1770670458835800"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wes.savedmodel/fingerprint.pb?generation=1770670458722980",
+   "path": "models/wes/fingerprint.pb",
+   "size": 99,
+   "md5": "mch0lPh0DIaTW1jNXcKs+A==",
+   "generation": "1770670458722980"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wes.savedmodel/model.example_info.json?generation=1770670458654104",
+   "path": "models/wes/model.example_info.json",
+   "size": 250,
+   "md5": "+adjtOpMPKMh/lt1V7s5zw==",
+   "generation": "1770670458654104"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wes.savedmodel/saved_model.pb?generation=1770670458871301",
+   "path": "models/wes/saved_model.pb",
+   "size": 4508419,
+   "md5": "7ML7720izR6KXmOyyPVTJQ==",
+   "generation": "1770670458871301"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wes.savedmodel/variables/variables.data-00000-of-00001?generation=1770670464289677",
+   "path": "models/wes/variables/variables.data-00000-of-00001",
+   "size": 87491787,
+   "md5": "1w1fqXFcceQfwzC40GE48w==",
+   "generation": "1770670464289677"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wes.savedmodel/variables/variables.index?generation=1770670458661289",
+   "path": "models/wes/variables/variables.index",
+   "size": 6661,
+   "md5": "z1f1fsCxaH93ZkeGlmviNA==",
+   "generation": "1770670458661289"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wgs.savedmodel/fingerprint.pb?generation=1770670458518622",
+   "path": "models/wgs/fingerprint.pb",
+   "size": 100,
+   "md5": "Zidz6lTBnx+grUkBeeD9lw==",
+   "generation": "1770670458518622"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wgs.savedmodel/model.example_info.json?generation=1770670458514442",
+   "path": "models/wgs/model.example_info.json",
+   "size": 447,
+   "md5": "FpSG6Kc8Y5pMjvKCu2nZlw==",
+   "generation": "1770670458514442"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wgs.savedmodel/saved_model.pb?generation=1770670458588133",
+   "path": "models/wgs/saved_model.pb",
+   "size": 4508419,
+   "md5": "7ML7720izR6KXmOyyPVTJQ==",
+   "generation": "1770670458588133"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wgs.savedmodel/variables/variables.data-00000-of-00001?generation=1770670465367608",
+   "path": "models/wgs/variables/variables.data-00000-of-00001",
+   "size": 87491787,
+   "md5": "IKJ5SGbtmtbLYwYDvpK5Ag==",
+   "generation": "1770670465367608"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/savedmodels/deepvariant.wgs.savedmodel/variables/variables.index?generation=1770670458513746",
+   "path": "models/wgs/variables/variables.index",
+   "size": 6661,
+   "md5": "jbmhy7D8vSmOT13di4yWtw==",
+   "generation": "1770670458513746"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/smallmodels/deepvariant.ont.smallmodel/model.keras?generation=1772235125760333",
+   "path": "smallmodels/ont/model.keras",
+   "size": 2608622,
+   "md5": "mjItxLdKVd1cJzPMVG9WAg==",
+   "generation": "1772235125760333"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/smallmodels/deepvariant.pacbio.smallmodel/model.keras?generation=1772235124358336",
+   "path": "smallmodels/pacbio/model.keras",
+   "size": 6227257,
+   "md5": "ZWIgJz7DSiReSnYaUrYwRw==",
+   "generation": "1772235124358336"
+  },
+  {
+   "url": "https://storage.googleapis.com/deepvariant/models/DeepVariant/1.10.0/smallmodels/deepvariant.wgs.smallmodel/model.keras?generation=1772235122716838",
+   "path": "smallmodels/wgs/model.keras",
+   "size": 2500621,
+   "md5": "MiQ0uJbB+odhh2LVhj8iLQ==",
+   "generation": "1772235122716838"
+  }
+ ]
+}

@@ -5,6 +5,80 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
 
+echo "==> guard: no container directives in tracked *.oxoflow (all rules run on conda/pixi)"
+# Scope to tracked workflow files: CI clones the engine under oxo-flow-src/
+# inside the repo root and its templates legitimately contain container
+# directives; untracked files must not trip this guard.
+workflow_files=$(git ls-files '*.oxoflow')
+if [ -z "$workflow_files" ]; then
+  echo "guard: no tracked *.oxoflow files found (run from the repository checkout)"
+  exit 1
+fi
+container_hits=$(git ls-files -z '*.oxoflow' | xargs -0 grep -nHE '\b(docker|singularity)[[:space:]]*=' || true)
+if [ -n "$container_hits" ]; then
+  echo "container directives remain in workflow files:"
+  echo "$container_hits"
+  exit 1
+fi
+
+echo "==> helper bundle hash matches envs/deepvariant.yaml"
+python3 - <<'PY'
+import hashlib, os, re, sys
+root = "envs/_tools/deepvariant_1_10_0"
+digest = hashlib.sha256()
+files = []
+for dirpath, dirnames, filenames in os.walk(root):
+    dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
+    for name in sorted(filenames):
+        if name.endswith(".pyc"):
+            continue
+        files.append(os.path.join(dirpath, name))
+for path in sorted(files):
+    rel = os.path.relpath(path, root).replace(os.sep, "/")
+    data = open(path, "rb").read()
+    digest.update(rel.encode("utf-8") + b"\0")
+    digest.update(len(data).to_bytes(8, "big"))
+    digest.update(data)
+actual = digest.hexdigest()
+text = open("envs/deepvariant.yaml", encoding="utf-8").read()
+m = re.search(r"(?m)^# helper-bundle-sha256:\s*([0-9a-f]{64})\s*$", text)
+if not m:
+    sys.exit("envs/deepvariant.yaml must embed '# helper-bundle-sha256: <sha256>'")
+if m.group(1) != actual:
+    sys.exit("envs/deepvariant.yaml helper-bundle-sha256 is stale (%s != %s); update it after changing %s" % (m.group(1), actual, root))
+PY
+
+echo "==> env spec, launcher and container-path static checks"
+python3 - <<'PY'
+import sys
+spec = open("envs/deepvariant.yaml", encoding="utf-8").read()
+for needle in (
+    "tensorflow==2.16.1", "tf-keras==2.16.0", "keras==3.5.0",
+    "jax==0.4.30", "jaxlib==0.4.30", "ml-dtypes==0.3.2",
+    "etils==1.7.0", "intervaltree==3.1.0", "ml_collections==0.1.1",
+    "psutil==5.9.8", "unzip=6.0", "samtools=1.15.1", "bcftools=1.15.1",
+    "parallel=20260922", "setuptools==70.3.0",
+):
+    if needle not in spec:
+        sys.exit("envs/deepvariant.yaml missing required pin %r" % needle)
+cli = open("envs/_tools/deepvariant_1_10_0/deepvariant_1_10_0/cli.py", encoding="utf-8").read()
+if "sys.executable" not in cli or "/usr/bin/python3" in cli:
+    sys.exit("cli.py must run zipapp main with sys.executable, not /usr/bin/python3")
+for needle in ("_extract_zip", "os.symlink", "GLIBC >= 2.34"):
+    if needle not in cli:
+        sys.exit("cli.py missing expected launcher/glibc guard %r" % needle)
+setup = open("envs/_tools/deepvariant_1_10_0/setup.py", encoding="utf-8").read()
+if "_BUILD_ROOT" not in setup:
+    sys.exit("setup.py must keep downloaded/build artifacts out of the repo tree")
+pyproject = open("envs/_tools/deepvariant_1_10_0/pyproject.toml", encoding="utf-8").read()
+for needle in ("setuptools==70.3.0", "wheel==0.44.0", "setuptools.build_meta"):
+    if needle not in pyproject:
+        sys.exit("pyproject.toml must pin build backend %r" % needle)
+wf = open("main.oxoflow", encoding="utf-8").read()
+if "/opt/" in wf or "/usr/local/" in wf:
+    sys.exit("main.oxoflow still contains an absolute container path")
+PY
+
 # The suite asserts `[run` plan states, but oxo-flow's freshness gate skips a
 # rule when its complete output set already exists on disk. results/ is
 # gitignored, so leftovers from a previous live run silently flip those

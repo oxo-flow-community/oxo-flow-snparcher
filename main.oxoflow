@@ -10,7 +10,7 @@
 #   mark_duplicates=true        sambamba markdup + merge (upstream default true);
 #                                 per-sample override via the optional [workflow]
 #                                 metadata_file mark_duplicates column (see README)
-#   variant_tool='deepvariant'  DeepVariant per-sample gVCF calling (docker)
+#   variant_tool='deepvariant'  DeepVariant per-sample gVCF calling (conda)
 #   variant_tool='bcftools'     bcftools mpileup+call caller (runtime-region
 #                               fan-out via output_pattern, engine >= 0.17)
 #   intervals_enabled=true      GATK interval scatter (SplitIntervals fan-out
@@ -1903,7 +1903,7 @@ conda = "envs/bcftools.yaml"
 
 [[rules]]
 name = "deepvariant_call"
-description = "Per-sample variant calling to gVCF with DeepVariant (docker, no-markdup BAM)"
+description = "Per-sample variant calling to gVCF with DeepVariant (conda, no-markdup BAM)"
 input = [
     "results/bams/merged/{sample}.bam",
     "results/bams/merged/{sample}.bam.csi",
@@ -1925,14 +1925,14 @@ temp_output = [
 log = "logs/deepvariant_call/{sample}.txt"
 shell = """
 # Intermediate tfrecords can take tens of GB per sample. Keep them in a
-# private directory under the working directory (which the container runtime
-# binds; a custom tmpdir may not be), and remove it when the job ends
+# private directory under the working directory, and remove it when the job
+# ends
 # (v2.3.0 WORK-dir fix).
 WORK=$(mktemp -d "results/deepvariant/{sample}.XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 # --sample_name overrides the BAM's read-group SM, which GLnexus would
 # otherwise use for the sample's column (v2.3.0).
-/opt/deepvariant/bin/run_deepvariant \
+run_deepvariant \
     --ref {input[2]} \
     --reads {input[0]} \
     --sample_name {sample} \
@@ -1949,11 +1949,11 @@ tags = ["variant-calling"]
 threads = 8
 
 [rules.environment]
-docker = "google/deepvariant:1.10.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "deepvariant_call_markdup"
-description = "Per-sample variant calling to gVCF with DeepVariant (docker, duplicate-marked BAM)"
+description = "Per-sample variant calling to gVCF with DeepVariant (conda, duplicate-marked BAM)"
 input = [
     "results/bams/markdup/{sample}.bam",
     "results/bams/markdup/{sample}.bam.csi",
@@ -1975,14 +1975,14 @@ temp_output = [
 log = "logs/deepvariant_call_markdup/{sample}.txt"
 shell = """
 # Intermediate tfrecords can take tens of GB per sample. Keep them in a
-# private directory under the working directory (which the container runtime
-# binds; a custom tmpdir may not be), and remove it when the job ends
+# private directory under the working directory, and remove it when the job
+# ends
 # (v2.3.0 WORK-dir fix).
 WORK=$(mktemp -d "results/deepvariant/{sample}.XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 # --sample_name overrides the BAM's read-group SM, which GLnexus would
 # otherwise use for the sample's column (v2.3.0).
-/opt/deepvariant/bin/run_deepvariant \
+run_deepvariant \
     --ref {input[2]} \
     --reads {input[0]} \
     --sample_name {sample} \
@@ -1999,11 +1999,11 @@ tags = ["variant-calling"]
 threads = 8
 
 [rules.environment]
-docker = "google/deepvariant:1.10.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "deepvariant_call_external"
-description = "Per-sample variant calling to gVCF with DeepVariant (docker, staged external BAM)"
+description = "Per-sample variant calling to gVCF with DeepVariant (conda, staged external BAM)"
 input = [
     "results/bams/input/{sample}.bam",
     "results/bams/input/{sample}.bam.csi",
@@ -2025,14 +2025,14 @@ temp_output = [
 log = "logs/deepvariant_call_external/{sample}.txt"
 shell = """
 # Intermediate tfrecords can take tens of GB per sample. Keep them in a
-# private directory under the working directory (which the container runtime
-# binds; a custom tmpdir may not be), and remove it when the job ends
+# private directory under the working directory, and remove it when the job
+# ends
 # (v2.3.0 WORK-dir fix).
 WORK=$(mktemp -d "results/deepvariant/{sample}.XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 # --sample_name overrides the BAM's read-group SM, which GLnexus would
 # otherwise use for the sample's column (v2.3.0).
-/opt/deepvariant/bin/run_deepvariant \
+run_deepvariant \
     --ref {input[2]} \
     --reads {input[0]} \
     --sample_name {sample} \
@@ -2049,7 +2049,7 @@ tags = ["variant-calling"]
 threads = 8
 
 [rules.environment]
-docker = "google/deepvariant:1.10.0"
+conda = "envs/deepvariant.yaml"
 
 # ---------------------------------------------------------------------------
 # DeepVariant long-contig (CSI) chain: run_deepvariant writes uncompressed
@@ -2081,7 +2081,7 @@ log = "logs/deepvariant_call_long/{sample}.txt"
 shell = """
 WORK=$(mktemp -d "results/deepvariant/{sample}.XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
-/opt/deepvariant/bin/run_deepvariant \
+run_deepvariant \
     --ref {input[2]} \
     --reads {input[0]} \
     --sample_name {sample} \
@@ -2098,7 +2098,7 @@ tags = ["variant-calling"]
 threads = 8
 
 [rules.environment]
-docker = "google/deepvariant:1.10.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "deepvariant_call_markdup_long"
@@ -2124,7 +2124,7 @@ log = "logs/deepvariant_call_markdup_long/{sample}.txt"
 shell = """
 WORK=$(mktemp -d "results/deepvariant/{sample}.XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
-/opt/deepvariant/bin/run_deepvariant \
+run_deepvariant \
     --ref {input[2]} \
     --reads {input[0]} \
     --sample_name {sample} \
@@ -2141,7 +2141,7 @@ tags = ["variant-calling"]
 threads = 8
 
 [rules.environment]
-docker = "google/deepvariant:1.10.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "deepvariant_call_external_long"
@@ -2167,7 +2167,7 @@ log = "logs/deepvariant_call_external_long/{sample}.txt"
 shell = """
 WORK=$(mktemp -d "results/deepvariant/{sample}.XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
-/opt/deepvariant/bin/run_deepvariant \
+run_deepvariant \
     --ref {input[2]} \
     --reads {input[0]} \
     --sample_name {sample} \
@@ -2184,7 +2184,7 @@ tags = ["variant-calling"]
 threads = 8
 
 [rules.environment]
-docker = "google/deepvariant:1.10.0"
+conda = "envs/deepvariant.yaml"
 
 [[rules]]
 name = "archive_deepvariant_gvcf"
