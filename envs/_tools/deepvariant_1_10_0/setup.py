@@ -85,7 +85,16 @@ def _download(obj, dest):
     os.replace(tmp, dest)
 
 
-def _fetch_obj(version, obj, dest):
+def _fetch_obj(version, obj, dest, cache_root=None):
+    if cache_root:
+        cached = os.path.join(cache_root, obj["path"])
+        if _verify(cached, obj):
+            sys.stderr.write(
+                "deepvariant %s: using cached %s\n" % (version, obj["path"])
+            )
+            sys.stderr.flush()
+            shutil.copyfile(cached, dest)
+            return
     last = None
     for attempt in range(1, 4):
         try:
@@ -119,8 +128,10 @@ class BuildPyWithArtifacts(build_py):
             if not _verify(dest, obj):
                 pending.append((obj, dest))
         if pending:
+            root = os.environ.get("OXO_DV_ARTIFACT_CACHE")
+            cache_root = os.path.join(root, manifest["version"]) if root else None
             with ThreadPoolExecutor(max_workers=8) as pool:
-                futures = [pool.submit(_fetch_obj, manifest["version"], obj, dest) for obj, dest in pending]
+                futures = [pool.submit(_fetch_obj, manifest["version"], obj, dest, cache_root) for obj, dest in pending]
                 for fut in as_completed(futures):
                     fut.result()
 

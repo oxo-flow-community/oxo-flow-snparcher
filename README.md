@@ -98,7 +98,10 @@ cd oxo-flow-snparcher
   source against the host glibc.
   A `# helper-bundle-sha256` line in `envs/deepvariant.yaml` (checked by
   `test/run.sh`) makes any edit under `envs/_tools/deepvariant_1_10_0`
-  invalidate the bench env key.
+  invalidate the bench env key. The installer also accepts an optional
+  `OXO_DV_ARTIFACT_CACHE` directory (`<dir>/<version>/<artifact path>`,
+  verified by size + md5) as a build-time cache for slow/flaky egress; it is
+  not required.
 
 ## Usage
 
@@ -433,6 +436,20 @@ The temp-marker checks need Python 3.11+ (`tomllib`). CI's pinned 0.16
 engine runs the synthetic twin/control sweep regression, but its sweep
 ignores wildcard `protected_output` patterns; protected-output sweep
 semantics were live-verified on engine 0.35.0.
+
+Environment smoke test on the csu-bioinfo bench host (Rocky Linux 8,
+glibc 2.28, 2026-12-18; built from the pinned GCS artifacts via the
+build-time `OXO_DV_ARTIFACT_CACHE`): Python 3.10.14 / TensorFlow 2.16.1 /
+Keras 3.5.0 / JAX 0.4.30 imports load, and all three installed small models
+(`wgs`, `pacbio`, `ont`) deserialize directly with `keras.models.load_model`
+(`KERAS_BACKEND=jax`), reporting shapes `(None, 70, 3)` WGS and
+`(None, 106, 3)` PacBio/ONT. `run_deepvariant --help` and the pure-Python
+`runtime_by_region_vis --help` render usage (absl exits 1 after `--help`
+usage). The four native-bearing entrypoints (`make_examples`,
+`call_variants`, `postprocess_variants`, `vcf_stats_report`) exit with the
+documented GLIBC >= 2.34 message; `objdump -p` on the release zipapp's
+`_message.so` shows versioned requirements up to `GLIBC_2.34` (including
+`GLIBC_2.32`/`2.33`), which the glibc 2.28 host cannot provide.
 
 ## License
 
