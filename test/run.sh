@@ -5,6 +5,14 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
 
+echo "==> guard: no container directives in *.oxoflow (all rules run on conda/pixi)"
+container_hits=$(grep -rnE '\b(docker|singularity)[[:space:]]*=' --include='*.oxoflow' . || true)
+if [ -n "$container_hits" ]; then
+  echo "container directives remain in workflow files:"
+  echo "$container_hits"
+  exit 1
+fi
+
 # The suite asserts `[run` plan states, but oxo-flow's freshness gate skips a
 # rule when its complete output set already exists on disk. results/ is
 # gitignored, so leftovers from a previous live run silently flip those

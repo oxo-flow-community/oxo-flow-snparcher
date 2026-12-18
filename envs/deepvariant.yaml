@@ -1,0 +1,38 @@
+# DeepVariant 1.10.0 per-sample gVCF calling (variant_tool = "deepvariant").
+#
+# Replaces docker = "google/deepvariant:1.10.0". The upstream release image is
+# Python 3.10 + TensorFlow 2.16.1 + tf-keras 2.16.0, with bioconda samtools /
+# bcftools 1.15 (google/deepvariant v1.10.0 Dockerfile). bioconda's
+# deepvariant=1.10.0 package is wrappers-only (its recipe comments out the
+# binary/model install), so the prebuilt release binaries and all seven
+# savedmodels are fetched from Google's public GCS bucket by the repo-local
+# installer at environment-build time (pinned GCS generation + md5).
+name: deepvariant
+channels:
+  - conda-forge
+  - bioconda
+dependencies:
+  - python=3.10
+  - tensorflow=2.16.1=cpu_py310*
+  - tf-keras=2.16.0
+  - numpy>=1.23.5,<2.0
+  - pandas
+  - scipy
+  - scikit-learn
+  - pysam
+  - pillow
+  - protobuf>=3.20.3,<5
+  - absl-py
+  - altair
+  - jsonschema
+  - ipython
+  - parallel
+  - samtools=1.15.1
+  - bcftools=1.15.1
+  - pip
+  - pip:
+      # Repo-local installer (relative to this spec's directory, which is the
+      # working directory conda uses for pip): fetches the pinned official
+      # DeepVariant 1.10.0 prebuilt binaries + models and installs the
+      # run_deepvariant/make_examples/... entry points on PATH.
+      - ./_tools/deepvariant_1_10_0

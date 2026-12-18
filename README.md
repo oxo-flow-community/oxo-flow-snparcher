@@ -73,8 +73,11 @@ cd oxo-flow-snparcher
   clam, genmap, glnexus, vcftools 0.1.16, plink2/plink, admixture, R with
   tidyverse/plotly/flexdashboard), so conda or mamba must be installed at
   runtime; oxo-flow creates the environments on first run. The DeepVariant
-  branch additionally requires a Docker-capable backend (runs
-  `google/deepvariant:1.10.0`).
+  branch uses `envs/deepvariant.yaml`: DeepVariant 1.10.0 prebuilt release
+  binaries and models are fetched at environment-build time from Google's
+  public GCS bucket (pinned by GCS generation and md5), with TensorFlow
+  2.16.1 + tf-keras 2.16.0 and bioconda samtools/bcftools 1.15.1. No
+  container runtime is needed.
 
 ## Usage
 
@@ -159,7 +162,7 @@ runs the same 12 rules the port has always run (upstream defaults: both ON).
 | config key | default | activates |
 |---|---|---|
 | `mark_duplicates` | `false` | sambamba `markdup_library` → `merge_dedup_libraries` (upstream default `true`); per-sample override via the optional `[workflow]` `metadata_file` `mark_duplicates` column |
-| `variant_tool` | `"gatk"` | `"deepvariant"` switches per-sample calling to `deepvariant_call*` (docker); `"bcftools"` switches joint calling to the per-region `bcftools_call*` (see Fidelity) |
+| `variant_tool` | `"gatk"` | `"deepvariant"` switches per-sample calling to `deepvariant_call*` (conda: `envs/deepvariant.yaml`); `"bcftools"` switches joint calling to the per-region `bcftools_call*` (see Fidelity) |
 | `joint_genotyping_enabled` | `false` | GATK `create_db_mapfile` → `joint_genomics_db_import` → `joint_genotype_gvcfs`; for DeepVariant: `glnexus_joint` (upstream default `true`) |
 | `generate_filtered_vcf` | `false` | `variant_filtration` GATK hard filters (upstream default `true`) |
 | `callable_sites_enabled` | `false` | `mosdepth*`/clam coverage + genmap mappability → `callable_sites.bed` (upstream default `true`) |
@@ -327,7 +330,7 @@ plan unchanged.
 | `bcftools_regions` (bcftools caller) | `bcftools_regions` | bcftools 1.23 | upstream `bcftools.smk:13` checkpoint: enumerates reference contigs from the runtime `.fai` into per-contig marker files + `regions.tsv`; the file list is runtime-discovered via `output_pattern` |
 | `bcftools_call` (bcftools caller) | `bcftools_call` | bcftools 1.23 | deferred consumer, one mpileup+call per region (`-q/-Q/-d` from config, `-r "$CONTIG"`, `--ploidy`, `-v`); the cohort BAM list is resolved per sample with upstream's markdup → merged → external priority (see deviations) |
 | `bcftools_concatenate_vcfs` (bcftools caller) | `bcftools_concat_regions` | bcftools 1.23 | `bcftools concat -D -a` + sort + index over the per-region VCFs → `results/vcfs/raw.vcf.gz` |
-| `deepvariant_call` | `deepvariant_call` / `_markdup` / `_external` | google/deepvariant:1.10.0 (docker) | identical `/opt/deepvariant/bin/run_deepvariant` invocation; gated on `variant_tool = "deepvariant"` |
+| `deepvariant_call` | `deepvariant_call` / `_markdup` / `_external` | DeepVariant 1.10.0 (conda: `envs/deepvariant.yaml`) | identical `run_deepvariant` invocation (on PATH; `/opt/deepvariant/bin` is container-absolute); gated on `variant_tool = "deepvariant"` |
 | `create_db_mapfile` | `create_db_mapfile` | python (script) | identical logic, ported as `scripts/write_joint_gvcf_mapfile.py` |
 | `joint_genomics_db_import` | `joint_genomics_db_import` | gatk4 | identical GenomicsDBImport flow incl. `TILEDB_DISABLE_FILE_LOCKING` and `--merge-input-intervals` from `scripts/interval_list_tools.py` (merge threshold 50 = upstream `GENOMICSDB_MERGE_CONTIG_THRESHOLD`) |
 | `joint_genotype_gvcfs` | `joint_genotype_gvcfs` | gatk4 | identical (tar-extract → `gendb://` GenotypeGVCFs → `results/vcfs/raw.vcf.gz`); temp raw VCF like upstream |
@@ -355,7 +358,7 @@ plan unchanged.
 
 | Item | Why excluded | Evidence |
 |---|---|---|
-| parabricks (all `parabricks_*` rules) | requires `--nv` GPU passthrough (upstream `parabricks.smk` runs `--nv` images with `nvidia-docker`); the oxo-flow docker backend has no `--nv` support and no GPU device declaration; additionally NVIDIA EULA/license enforcement cannot be guaranteed in CI | `variant_calling/parabricks.smk` (every rule is `--nv`) |
+| parabricks (all `parabricks_*` rules) | requires `--nv` GPU passthrough (upstream `parabricks.smk` runs `--nv` images with `nvidia-docker`); the conda-only workflow has no `--nv` GPU passthrough support and no GPU device declaration; additionally NVIDIA EULA/license enforcement cannot be guaranteed in CI | `variant_calling/parabricks.smk` (every rule is `--nv`) |
 | sentieon (all `sentieon_*` rules) | proprietary tool gated on a `SENTIEON_LICENSE` server and a pre-installed license; cannot be distributed or verified in a community port | `config/config.yaml` `sentieon` section; `workflow/rules/sentieon.smk` |
 | `denovo` and `structural_variants` pipeline sections | do not exist as rules in upstream v2.3.0 | grep of `workflow/` at e0e7a94 finds neither rule set, and the 7-commit `v2.2...v2.3.0` compare adds or modifies no file carrying either |
 | multi-library / multi-unit rows (library_id, input_unit) | `{library}` fan-out via the `library` [[values]] table (`values_from = "config.library_ids"`, default `u1` = the single-library port byte-identical); `--arg library_ids=u1,u2` fans fastp_srr/bwa_mem/markdup per library and the merge chain gathers into the per-sample BAM | multi-library FASTQ cohorts on the fastq branch name per-library sources through the SRR branch or external BAM staging (v1: the fastq branch's raw path is per-sample) |
