@@ -3,6 +3,6 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - glnexus>=1.4
-  - bcftools>=1.19
-  - htslib>=1.19
+  - glnexus=1.4.1
+  - bcftools=1.25
+  - htslib=1.25

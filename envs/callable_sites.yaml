@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python>=3.10
-  - bedtools
-  - numpy
-  - zarr
+  - python=3.12.16
+  - bedtools=2.31.1
+  - numpy=2.5.5
+  - zarr=3.4.2

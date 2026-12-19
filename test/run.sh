@@ -4,6 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 OXO=${OXO:-oxo-flow}
+export OXO
 
 echo "==> guard: no container directives in tracked *.oxoflow (all rules run on conda/pixi)"
 # Scope to tracked workflow files: CI clones the engine under oxo-flow-src/
@@ -106,9 +107,9 @@ awk '/^author =/{print; print "metadata_file = \"samples.tsv\""; next} {print}' 
 printf 'sample\tmark_duplicates\nsample1\ttrue\nsample2\tfalse\n' > "$md/samples.tsv"
 "$OXO" dry-run "$md/main.oxoflow" --samples first:2 mark_duplicates=false > /tmp/oxo-meta-$$.txt 2>&1
 grep -q "markdup_library_library_u1_cohort_sample1.*\[run" /tmp/oxo-meta-$$.txt || { echo "per-sample markdup override not applied (sample1)"; exit 1; }
-# CI pins engine 1d279b59 (pre-0.17), which predates [[values]] values_from
-# wiring (engine >= 0.17): there the merge gather instance has no library
-# infix, while 0.17+ fans it out as ..._library_u1_.... Accept both eras.
+# Engines before 0.17 predate [[values]] values_from wiring: there the merge
+# gather instance has no library infix, while 0.17+ (including the pinned
+# v0.36.1 CI engine) fans it out as ..._library_u1_.... Accept both eras.
 grep -qE "merge_library_level_bams(_library_u1)?_cohort_sample2.*\[run" /tmp/oxo-meta-$$.txt || { echo "per-sample nomarkdup override not applied (sample2)"; exit 1; }
 # The row wins BOTH directions: with config mark_duplicates=true, sample2's
 # row `false` must still take the no-markdup path (global true overridden).
@@ -155,9 +156,9 @@ grep -qF -- '--make-king square' <<<"$second_plink2" || { echo "second plink2 ca
 grep -qF -- '--distance square' <<<"$plink_call" || { echo "plink call lost --distance square"; rm -f "$qcdbg"; exit 1; }
 rm -f "$qcdbg"
 
-echo "==> qc_plink env requires plink2 >=2.0.0b1 (--grm-maf)"
-grep -qE '^[[:space:]]*-[[:space:]]*plink2[[:space:]]*>=[[:space:]]*2\.0\.0b1[[:space:]]*$' envs/qc_plink.yaml || { echo "envs/qc_plink.yaml does not pin plink2 >=2.0.0b1"; exit 1; }
-grep -qE '^[[:space:]]*-[[:space:]]*plink[[:space:]]*$' envs/qc_plink.yaml || { echo "envs/qc_plink.yaml lost plink"; exit 1; }
+echo "==> qc_plink env pins plink2 >=2.0.0b1 and plink exactly"
+grep -qE '^[[:space:]]*-[[:space:]]*plink2=2\.0\.0b1\.post4$' envs/qc_plink.yaml || { echo "envs/qc_plink.yaml does not pin plink2=2.0.0b1.post4"; exit 1; }
+grep -qE '^[[:space:]]*-[[:space:]]*plink=1\.90$' envs/qc_plink.yaml || { echo "envs/qc_plink.yaml lost exact plink pin"; exit 1; }
 
 echo "==> v2.3.1 temporary markers (temporary=true; fastp JSON protected)"
 python3 -I - <<'PY'
@@ -273,5 +274,23 @@ test -f "$twin/out/pruned.txt" || { echo "synthetic sweep control consumer did n
 test ! -e "$twin/out/pruned" || { echo "temporary sweep is inactive in the synthetic workflow; the twin assertion would be vacuous"; rm -rf "$twin"; exit 1; }
 test -f "$twin/out/archive" || { echo "engine now prunes a temporary output with a pending when-false dependent; update README deviation 18"; rm -rf "$twin"; exit 1; }
 rm -rf "$twin"
+
+echo "==> env-pin audit, container sweep and workflow hygiene"
+python3 -B test/test_env_pins.py
+
+echo "==> executed script failure/stale/branch tests (prepare_plink_inputs, vcftools_individuals)"
+python3 -B test/test_plink_inputs.py
+python3 -B test/test_vcftools_individuals.py
+
+echo "==> executed boundary-stub rule shell tests (all findings + sweep + branches)"
+python3 -B test/test_rules_core.py
+python3 -B test/test_rules_sweep.py
+python3 -B test/test_scripts_misc.py
+
+echo "==> dry-run plan gates (long-contig modes, library fan-out, flags, input types)"
+python3 -B test/test_plans.py
+
+echo "==> mutation sensitivity checks (14 revert cases)"
+python3 -B test/test_mutations.py
 
 echo "PASS"

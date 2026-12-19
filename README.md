@@ -35,11 +35,13 @@ Requires oxo-flow >= 0.12.0. Use >= 0.29.0 for fastp/genmap
 temporary-output parity: older engines do not honor wildcard
 `protected_output` patterns in the sweep, so they delete fastp's JSON
 (deviation 15). GenomicsDB archives remain gated by the short/long twins on
-every engine (deviation 18). Prebuilt release binary (recommended):
+every engine (deviation 18). CI and the verification runs in this repository
+use the pinned release asset oxo-flow v0.36.1 (checksum-verified; see CI):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
-  https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+  https://github.com/Traitome/oxo-flow/releases/download/v0.36.1/oxo-flow-v0.36.1-x86_64-unknown-linux-gnu.tar.gz
+echo "bd5bd067a211aea105c5c8ddb33ab4e17fa243f7a1b9669b13aed504775b158f  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz
 sudo mv oxo-flow /usr/local/bin/
 ```
@@ -67,11 +69,15 @@ cd oxo-flow-snparcher
   for every sample listed in the `[[sample_groups]]` of `main.oxoflow`.
 - **Compute**: up to 8 CPUs and 8 GB per rule — `bwa_mem` uses 8 threads,
   `fastp` 4, and `gatk_haplotypecaller` a 7 GB Java heap (1 thread).
-- **Tools**: delivered as conda environments with pinned versions
-  (`envs/*.yaml`, conda-forge + bioconda: fastp 1.3.6, bwa 0.7.19, samtools
-  1.24, gatk4 4.6.2.0, sambamba 1.0.1, sra-tools 3.2.1, mosdepth 0.3.3,
-  clam, genmap, glnexus, vcftools 0.1.16, plink2/plink, admixture, R with
-  tidyverse/plotly/flexdashboard), so conda or mamba must be installed at
+- **Tools**: delivered as conda environments with exact pinned direct
+  dependencies (`envs/*.yaml`, conda-forge + bioconda: fastp 1.3.6, bwa
+  0.7.19, samtools 1.24, gatk4 4.6.2.0, sambamba 1.0.1, sra-tools 3.2.1,
+  mosdepth 0.3.3, bcftools 1.23.1, vcftools 0.1.16, bedtools 2.31.1, clam
+  1.1.4, genmap 1.3.0, glnexus 1.4.1, htslib 1.25, plink2 2.0.0b1.post4,
+  plink 1.90, admixture 1.3.0, python 3.12.16, pandas 2.3.3, numpy 2.5.5,
+  zarr 3.4.2, R 4.5.3 with tidyverse/plotly/flexdashboard; plus minimal
+  `envs/python.yaml` and `envs/coreutils.yaml` for the standard-library
+  script and file-copy rules), so conda or mamba must be installed at
   runtime; oxo-flow creates the environments on first run. The DeepVariant
   branch uses `envs/deepvariant.yaml`: DeepVariant 1.10.0 prebuilt release
   binaries and models are fetched at environment-build time from Google's
@@ -174,7 +180,7 @@ is unaffected. The `when` gates are the two-part form
 {meta.mark_duplicates} != 'true'` (no-markdup) — each reduces exactly to
 today's `config.mark_duplicates` truthiness when the column is absent.
 This uses the engine's `metadata_file` + `{meta.*}` `when`-baking (engine
-PR #234, post-v0.16.0); the CI builds the engine from source accordingly.
+PR #234, post-v0.16.0); CI installs the pinned v0.36.1 release asset.
 
 ### Branch toggles
 
@@ -335,7 +341,7 @@ plan unchanged.
 | `index_reference` | `index_reference` | samtools 1.24, bwa 0.7.19 | identical command (faidx + dict + bwa index) |
 | `fastp` | `fastp` / `fastp_srr` | fastp 1.3.6 | identical flags; `{sample}/{sample}/u1` fan-out for single-row sheets with empty `library_id`; SRA-downloaded reads via `fastp_srr` |
 | `download_sra` | `download_sra` | sra-tools 3.2.1, ffq, curl, pigz | identical prefetch→fasterq-dump→pigz flow with ffq/ENA fallback; fasterq-dump `--tmpdir` dropped (oxo-flow has no per-rule tmpdir) |
-| `bwa_mem` | `bwa_mem` | bwa 0.7.19, samtools 1.24 | identical command incl. read group `ID:{sample}.u1 SM:{sample} LB:{sample} PL:ILLUMINA`; raw BAM is temp like upstream |
+| `bwa_mem` | `bwa_mem` | bwa 0.7.19, samtools 1.24 | identical command incl. read group `ID:{sample}.{library} SM:{sample} LB:{library} PL:ILLUMINA` (`LB` is the upstream library id; matches multi-library fan-out); raw BAM is temp like upstream |
 | `merge_library_bams` | `merge_library_bams` | samtools 1.24 | per-library merge, single input unit in the default path |
 | `merge_library_level_bams` | `merge_library_level_bams` | samtools 1.24 | no-markdup path (`results/bams/merged/{sample}.bam`) |
 | `markdup_library` / `merge_dedup_libraries` | `markdup_library` / `merge_dedup_libraries` | sambamba 1.0.1, samtools 1.24 | identical commands; gated on `mark_duplicates` (default `false`; upstream default `true` — see deviations below; per-sample override via the `metadata_file` `mark_duplicates` column) |
@@ -408,34 +414,79 @@ plan unchanged.
 16. **`qc_pca_dims` knob kept**: upstream hardcodes 10 PCs (`min(N-1, 10)`); the port keeps `qc_pca_dims` (default 10, byte-identical to upstream) and caps it at `N-1`. Setting it above 10 intentionally diverges.
 17. **Upstream's EXIT-trap `|| true` hardening (#366) is not ported**: a failed cleanup can still fail an otherwise finished rule. The fix is mechanical (`trap '... || true' EXIT`) and is tracked as a follow-up; this refresh is limited to the QC `--grm-maf` fix and the temp markers.
 18. **GenomicsDB temp archives are gated by the short/long twins**: `joint_genomics_db_import[_long]` and `gatk_genomics_db_import_interval[_long]` declare their archives `temporary = true` per upstream, but both the short and long genotyper rules declare the same tar as input. Exactly one twin is enabled by its `when` gate; the other is skipped and never checkpoint-completed, and the engine's sweep/reclaim deletes only when every DAG dependent is completed. A synthetic engine-0.35.0 workflow reproduces this (`temporary rule 'producer' kept: dependents not complete yet (consumer_long)`), so these archives are currently retained. They will prune if the engine treats when-false consumers as satisfied or the long branch moves to a distinct archive path. `fastp`/`fastp_srr` were live-verified to prune; `genmap_index` has a single ungated consumer and its directory sweep was verified by DAG inspection and a synthetic rule-level sweep, not a live GenMap run.
+19. **`reference_source` freshness needs `--rerun` or a fresh directory**: `prepare_reference` keeps upstream's `input = []` (a local `reference_source` is not a declared input), so the engine's freshness check sees only the declared output. Changing `reference_source` while keeping `reference_name` and an existing `results/reference/<name>.fa.gz` leaves `prepare_reference` "outputs up-to-date" on a plain run (verified with engine 0.36.1 dry-run); use `--rerun` or a fresh run directory when switching the source. The rule records `reference_source=<path>` in its log, clears stale output first, rejects missing/empty/non-FASTA/short-text sources, validates the compressed output with `bgzip -t`, and uses pipefail so a failed `gunzip` can never be masked by an empty `bgzip` stream.
+20. **Fail-closed shell hardening, multi-library read groups and long-contig validation**: every rule shell runs `set -euo pipefail`; multi-step pipelines and tool sequences stage outputs in job-private `mktemp -d` directories under `${TMPDIR:-/tmp}` (or rule-scoped paths where inputs need to stay for the tool), clear stale declared outputs at start, validate required outputs before publishing (BGZF/CSI magic, BAM `samtools quickcheck` + `@HD/@SQ/@RG` header, `.bai` `samtools idxstats`, non-empty FASTA/VCF/TSV) and fail closed on tool failure. `prepare_plink_inputs.py` and `vcftools_individuals.py` check every bcftools/vcftools exit status and declared output (`--FILTER-summary`, `--depth`, `--het`, `--missing-indv`), fail loudly with the tool/flag and log path, distinguish legitimate zero-variant VCFs (all samples retained with an explicit log note) from zero-sample VCFs (explicit error), and clear stale outputs on failure. `qc_subsample_snps` no longer uses `eval` (the scaffold exclusion token is passed as one quoted argument) and fails on any pipeline stage/index/query failure. `bwa_mem` sets the read-group `LB:{library}` (matching upstream's library id; single-library default `u1`, multi-library `u1,u2` produce distinct `LB` labels); `markdup_library` validates the staged BAM and `.bai` before discarding the generated `.bai`. `long_contig_mode` accepts TOML booleans and the strings `"auto"`/`"true"`/`"false"` (engine 0.36.1 `when` coercion verified for all forms); any other value fails fast in `resolve_long_contig_mode` instead of silently falling through to auto. Every rule resolves to an exact-pinned conda spec (or the checksum-pinned DeepVariant repo-local installer); no docker/singularity directives remain.
 
 Version pinning: upstream envs declare only `>=` ranges with no lockfile;
-exact pins (fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, bcftools
-1.23, sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16) were resolved
-from bioconda/conda-forge at port time (2026-08-15); `plink2` follows
-upstream's v2.3.1 floor `>=2.0.0b1` (required for `--grm-maf`). The
-DeepVariant env pins its complete Python stack (TF 2.16.1, tf-keras 2.16.0,
-Keras 3.5.0, JAX 0.4.30, etils, intervaltree, ml_collections, psutil, etc.),
-its wheel build backend (`setuptools==70.3.0`, `wheel==0.44.0`) and its GCS
-artifact manifest (`artifacts.json`: generation + md5 per object); its
-helper-bundle SHA-256 is embedded in the spec so `_tools` edits change the
-bench env hash. Upstream default-profile thread overrides (fastp 6, bwa_mem
-16) are runtime knobs; the port keeps the rules' own declarations (4 and 8).
+every direct dependency in every `envs/*.yaml` spec is exact-pinned and was
+dry-run solved for linux-64 (conda-forge + bioconda) at audit time
+(2026-12-19): fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, picard
+3.5.0, bcftools 1.23.1 (1.24 in the GATK env, 1.25 in the GLnexus env),
+sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16, sambamba 1.0.1, bedtools
+2.31.1, clam 1.1.4, genmap 1.3.0, glnexus 1.4.1, htslib 1.25, plink2
+2.0.0b1.post4 (`>=2.0.0b1` upstream floor, required for `--grm-maf`), plink
+1.90, admixture 1.3.0, python 3.12.16, pandas 2.3.3, numpy 2.5.5, zarr
+3.4.2, coreutils 9.12, and the QC dashboard's R 4.5.3 stack (r-tidyverse
+2.0.0, r-plotly 4.12.1, r-flexdashboard 0.6.3, r-rmarkdown 2.32, r-ape
+5.8_1, r-reshape2 1.4.5, bioconductor-ggtree 4.0.5, r-ggmap 4.0.2, r-ggplot2
+4.0.5). The DeepVariant env pins its complete Python stack (TF 2.16.1,
+tf-keras 2.16.0, Keras 3.5.0, JAX 0.4.30, etils, intervaltree,
+ml_collections, psutil, etc.), its wheel build backend (`setuptools==70.3.0`,
+`wheel==0.44.0`) and its GCS artifact manifest (`artifacts.json`: generation
++ md5 per object); its helper-bundle SHA-256 is embedded in the spec so
+`_tools` edits change the bench env hash. `test/test_env_pins.py` audits the
+exact pins, env references and absence of container directives; setting
+`RUN_ENV_SOLVE=1` runs the linux-64 dry-run solves. Upstream default-profile
+thread overrides (fastp 6, bwa_mem 16) are runtime knobs; the port keeps the
+rules' own declarations (4 and 8).
 
 ## Test
 
-Run the acceptance suite (validate + lint + dry-run, plus regressions for
-the v2.3.1 `--grm-maf` shell, the plink2 env floor and the temp markers)
-against the committed fixture data:
+Run the acceptance suite (validate + lint + dry-run, static checks,
+env-pin/container audit, executed boundary-stub shell/script tests, dry-run
+plan-gate tests and mutation sensitivity checks) against the committed
+fixture data:
 
 ```bash
 bash test/run.sh
+# optional linux-64 env solve audit (needs conda + conda-forge/bioconda egress):
+RUN_ENV_SOLVE=1 python3 test/test_env_pins.py
 ```
 
-The temp-marker checks need Python 3.11+ (`tomllib`). CI's pinned 0.16
-engine runs the synthetic twin/control sweep regression, but its sweep
-ignores wildcard `protected_output` patterns; protected-output sweep
-semantics were live-verified on engine 0.35.0.
+The suite requires Python 3.11+ (`tomllib`) and an `oxo-flow` binary (`OXO`,
+default `oxo-flow`; CI installs the checksum-verified v0.36.1 release asset).
+`test/run.sh` runs:
+- `test/test_env_pins.py`: exact env pins, env references, helper-bundle
+  hash, DeepVariant GLIBC>=2.34 boundary, no container directives, every
+  shell strict with no unapproved `|| true`, and `bash -n` on every rendered
+  rule shell.
+- `test/test_plink_inputs.py` / `test/test_vcftools_individuals.py`:
+  executed bcftools/vcftools failure injection, stale-output cleanup,
+  zero-variant/zero-sample paths, AD/no-DP vs DP paths, numeric filters and
+  BGZF/CSI validation using deterministic stub tools.
+- `test/test_rules_core.py` / `test/test_rules_sweep.py` /
+  `test/test_scripts_misc.py`: boundary-stub execution of the fixed rule
+  shells (bwa/markdup/prepare_reference/resolve_long_contig_mode/
+  qc_subsample_snps/qc_plink/qc_admixture, normalize/concat/interval/
+  postprocess/callable-sites metrics, bcftools/DeepVariant branches),
+  failure/rerun/stale injection, numeric assertions and DeepVariant
+  CLI/installer boundary tests. The complex `download_sra` port is covered
+  by shell syntax/static fail-closed checks and its pre-existing live
+  HPC evidence rather than a full local stub matrix.
+- `test/test_plans.py`: engine 0.36.1 dry-run plan gates for long-contig
+  modes (string and bool forms, flag-present short/long twins, invalid
+  values), single/multi-library `LB` labels, all branch toggles, input
+  types (fastq/srr/bam/gvcf) and `reference_source` staleness + `--rerun`
+  semantics.
+- `test/test_mutations.py`: 14 revert-sensitivity cases proving focused
+  tests fail when each fix is reverted.
+
+The temp-marker checks need Python 3.11+ (`tomllib`). CI runs the pinned
+v0.36.1 engine; protected-output sweep semantics were live-verified on
+engine 0.35.0 and the synthetic twin/control sweep regression runs in CI.
+The DeepVariant branch remains an opt-in glibc>=2.34 boundary (fail-fast
+GLIBC>=2.34 guard tested offline; not executed on the glibc 2.28 bench
+host).
 
 Environment smoke test on the csu-bioinfo bench host (Rocky Linux 8,
 glibc 2.28, 2026-12-18; built from the pinned GCS artifacts via the

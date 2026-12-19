@@ -4,5 +4,5 @@ channels:
   - bioconda
 dependencies:
   # rule qc_plink passes --grm-maf, which plink2 added in 2.0.0b1.
-  - plink2 >=2.0.0b1
-  - plink
+  - plink2=2.0.0b1.post4
+  - plink=1.90
