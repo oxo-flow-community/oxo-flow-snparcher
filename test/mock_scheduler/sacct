@@ -1,0 +1,27 @@
+#!/bin/bash
+# Vendored from oxo-flow v0.36.1 tests/fixtures/mock-scheduler (Apache-2.0)
+# Mock sacct — answers
+# `sacct -j <id> --format=JobID,State,ExitCode,Elapsed,MaxRSS,TotalCPU`.
+#
+# Real sacct reports a job as SEVERAL rows: the allocation, then `.batch` and
+# one per step. MaxRSS and TotalCPU are only populated on the step rows, so
+# the shim emits both rows — a parser that reads the allocation row alone
+# sees no memory, exactly as it would against a real cluster.
+set -eu
+dir="${MOCK_SCHEDULER_DIR:?MOCK_SCHEDULER_DIR not set}"
+id=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -j) id="$2"; shift 2;;
+    *) shift;;
+  esac
+done
+[ -d "$dir/jobs/$id" ] || { echo "slurm_load_jobs error: Invalid job id specified" >&2; exit 1; }
+state=$(cat "$dir/jobs/$id/state")
+code=$(cat "$dir/jobs/$id/exit_code" 2>/dev/null || echo "")
+elapsed="${MOCK_SACCT_ELAPSED:-00:00:05}"
+maxrss="${MOCK_SACCT_MAXRSS:-1234K}"
+totalcpu="${MOCK_SACCT_TOTALCPU:-00:00:04}"
+echo "JobID|State|ExitCode|Elapsed|MaxRSS|TotalCPU"
+echo "$id|$state|$code|$elapsed||"
+echo "$id.batch|$state|$code|$elapsed|$maxrss|$totalcpu"

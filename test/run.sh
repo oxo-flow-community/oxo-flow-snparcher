@@ -290,6 +290,9 @@ python3 -B test/test_scripts_misc.py
 echo "==> dry-run plan gates (long-contig modes, library fan-out, flags, input types)"
 python3 -B test/test_plans.py
 
+echo "==> cluster-path mock-SLURM parity (long-contig twins, intervals)"
+python3 -B test/test_cluster_parity.py
+
 echo "==> mutation sensitivity checks (21 revert cases)"
 python3 -B test/test_mutations.py
 

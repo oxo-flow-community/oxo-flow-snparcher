@@ -133,7 +133,8 @@ class PrepareReferenceTest(RuleCase):
 class ResolveLongContigModeTest(RuleCase):
     FAI = "results/reference/my_organism.fa.gz.fai"
 
-    def run_resolve(self, mode, fai_text="chr1\t1000\t6\t60\t61\n", extra_env=None):
+    def run_resolve(self, mode, fai_text="chr1\t1000\t6\t60\t61\n",
+                    extra_env=None):
         files = {}
         if fai_text is not None:
             files[self.FAI] = fai_text
@@ -142,62 +143,59 @@ class ResolveLongContigModeTest(RuleCase):
             config={"long_contig_mode": mode}, files=files, extra_env=extra_env,
         )
 
-    def test_auto_boundary_536870911_is_short_and_536870912_is_long(self):
-        for length, expected in ((536870911, "SHORT"), (536870912, "LONG")):
-            with self.subTest(length=length):
-                proc, outs, log, _shell, _env = self.run_resolve(
-                    "auto", fai_text=f"chr1\t{length}\t6\t60\t61\n"
-                )
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual((self.work / outs[0]).read_text().strip(), expected)
-                long_flag = self.work / "results/reference/.long_contig.flag"
-                short_flag = self.work / "results/reference/.short_contig.flag"
-                self.assertEqual(long_flag.exists(), expected == "LONG")
-                self.assertEqual(short_flag.exists(), expected == "SHORT")
-                self.assertIn(f"max_contig_length={length}", (self.work / log).read_text())
-
-    def test_auto_uses_max_contig_across_fai(self):
-        proc, outs, log, _shell, _env = self.run_resolve(
-            "auto", fai_text="chr1\t100\t6\t60\t61\nchr2\t600000000\t6\t60\t61\n"
-        )
+    def test_true_writes_long_mode_without_marker_files(self):
+        out = self.work / "results/reference/my_organism.contig_mode.txt"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text("STALE")
+        proc, outs, log, _shell, _env = self.run_resolve("true")
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual((self.work / outs[0]).read_text().strip(), "LONG")
-        self.assertTrue((self.work / "results/reference/.long_contig.flag").exists())
-        self.assertFalse((self.work / "results/reference/.short_contig.flag").exists())
-        self.assertIn("max_contig_length=600000000", (self.work / log).read_text())
-
-    def test_true_forces_long_regardless_of_fai(self):
-        proc, outs, log, _shell, _env = self.run_resolve("true", fai_text="chr1\t10\t6\t60\t61\n")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual((self.work / outs[0]).read_text().strip(), "LONG")
-        self.assertTrue((self.work / "results/reference/.long_contig.flag").exists())
-        self.assertFalse((self.work / "results/reference/.short_contig.flag").exists())
         self.assertIn("mode=explicit-true", (self.work / log).read_text())
+        self.assertFalse((self.work / "results/reference/.long_contig.flag").exists())
+        self.assertFalse((self.work / "results/reference/.short_contig.flag").exists())
+
+    def test_auto_fails_fast_with_explicit_guidance_and_clears_stale(self):
+        for fai in ("chr1\t1000\t6\t60\t61\n",
+                    "chr1\t536870912\t6\t60\t61\n",
+                    "chr1\tabc\n", None):
+            with self.subTest(fai=fai):
+                ref = self.work / "results/reference"
+                ref.mkdir(parents=True, exist_ok=True)
+                long_flag = ref / ".long_contig.flag"
+                short_flag = ref / ".short_contig.flag"
+                long_flag.write_text("stale")
+                short_flag.write_text("stale")
+                out = ref / "my_organism.contig_mode.txt"
+                out.write_text("STALE")
+                proc, outs, log, _shell, _env = self.run_resolve("auto", fai_text=fai)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.work / outs[0]).exists())
+                text = proc.stderr + (self.work / log).read_text()
+                self.assertIn("auto", text)
+                self.assertIn("1625", text)
+                self.assertIn("long_contig_mode=false", text)
+                self.assertIn("long_contig_mode=true", text)
+                self.assertFalse(long_flag.exists())
+                self.assertFalse(short_flag.exists())
 
     def test_false_and_invalid_values_fail_fast_and_clear_stale(self):
         for mode in ("false", "foo", "TRUE", "True", "0", ""):
             with self.subTest(mode=mode):
-                flag = self.work / "results/reference/.long_contig.flag"
-                short_flag = self.work / "results/reference/.short_contig.flag"
-                flag.parent.mkdir(parents=True, exist_ok=True)
+                ref = self.work / "results/reference"
+                ref.mkdir(parents=True, exist_ok=True)
+                flag = ref / ".long_contig.flag"
+                short_flag = ref / ".short_contig.flag"
                 flag.write_text("stale")
                 short_flag.write_text("stale")
-                out = self.work / "results/reference/my_organism.contig_mode.txt"
+                out = ref / "my_organism.contig_mode.txt"
                 out.write_text("STALE")
                 proc, outs, log, _shell, _env = self.run_resolve(mode)
                 self.assertNotEqual(proc.returncode, 0)
-                self.assertIn("long_contig_mode", proc.stderr + (self.work / log).read_text())
+                text = proc.stderr + (self.work / log).read_text()
+                self.assertIn("long_contig_mode", text)
                 self.assertFalse(flag.exists())
                 self.assertFalse(short_flag.exists())
                 self.assertFalse(out.exists())
-
-    def test_malformed_or_missing_fai_fails(self):
-        proc, outs, log, _shell, _env = self.run_resolve("auto", fai_text="chr1\tabc\n")
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertFalse((self.work / outs[0]).exists())
-        proc, outs, log, _shell, _env = self.run_resolve("auto", fai_text=None)
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertFalse((self.work / outs[0]).exists())
 
 
 class BwaMemTest(RuleCase):

@@ -93,29 +93,13 @@ MUTATIONS = [
         "selector": "QcPlinkTest.test_numeric_pca_cap_and_grm_maf_floor",
     },
     {
-        "name": "long_contig_boundary_off_by_one",
-        "path": "main.oxoflow",
+        "name": 'auto_silently_succeeds',
+        "path": 'main.oxoflow',
         "replacements": [
-            ('if [ "$MAXLEN" -gt 536870911 ]; then',
-             'if [ "$MAXLEN" -ge 536870911 ]; then'),
+            ('    auto)\n        echo "ERROR: config.long_contig_mode=\'auto\' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1625). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2\n        exit 1\n        ;;\n', '    auto)\n        echo "SHORT" > "{output[0]}"\n        ;;\n'),
         ],
-        "module": "test_rules_core.py",
-        "selector": "ResolveLongContigModeTest.test_auto_boundary_536870911_is_short_and_536870912_is_long",
-    },
-    {
-        "name": "long_contig_invalid_mode_silently_auto",
-        "path": "main.oxoflow",
-        "replacements": [
-            ('''    *)
-        echo "ERROR: config.long_contig_mode must be true, false, or 'auto' (got '$MODE')" | tee -a "{log}" >&2
-        exit 1
-        ;;''',
-             '''    *)
-        LONG=0
-        ;;'''),
-        ],
-        "module": "test_rules_core.py",
-        "selector": "ResolveLongContigModeTest.test_false_and_invalid_values_fail_fast_and_clear_stale",
+        "module": 'test_plans.py',
+        "selector": 'LongModeRuntimeTest.test_runtime_explicit_modes_execute_one_twin_and_auto_fails',
     },
     {
         "name": "prepare_reference_gunzip_failure_masked",
@@ -145,34 +129,45 @@ MUTATIONS = [
         "selector": "EnvPinAuditTest.test_no_container_directives_in_workflow_or_envs",
     },
     {
-        "name": "long_twin_when_reverted_to_marker_presence",
-        "path": "main.oxoflow",
+        "name": 'long_gate_allows_auto',
+        "path": 'main.oxoflow',
         "replacements": [
-            ("(config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\\\"results/reference/.short_contig.flag\\\")))",
-             "(file_exists(\\\"results/reference/.long_contig.flag\\\") && config.long_contig_mode != false)"),
+            ('(config.long_contig_mode == true)', '(config.long_contig_mode != false)'),
         ],
-        "module": "test_plans.py",
-        "selector": "LongContigModePlanTest.test_fresh_plans_without_flag_true_false_auto",
+        "module": 'test_plans.py',
+        "selector": 'LongContigModePlanTest.test_auto_and_invalid_never_schedule_twins',
     },
+
     {
-        "name": "resolve_short_marker_not_written",
-        "path": "main.oxoflow",
+        "name": 'short_gate_allows_auto',
+        "path": 'main.oxoflow',
         "replacements": [
-            ("touch results/reference/.short_contig.flag",
-             ": # mutation: omit short marker"),
+            ('(config.long_contig_mode == false)', "(config.long_contig_mode == false || config.long_contig_mode == 'auto')"),
         ],
-        "module": "test_rules_core.py",
-        "selector": "ResolveLongContigModeTest.test_auto_boundary_536870911_is_short_and_536870912_is_long",
+        "module": 'test_plans.py',
+        "selector": 'LongContigModePlanTest.test_auto_and_invalid_never_schedule_twins',
     },
+
     {
-        "name": "external_gatk_short_guard_removed",
-        "path": "main.oxoflow",
+        "name": 'external_gatk_short_guard_removed',
+        "path": 'main.oxoflow',
         "replacements": [
-            ("when = \"config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\\\"results/reference/.long_contig.flag\\\")))\"",
-             "when = \"config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam'\""),
+            ('when = "config.variant_tool == \'gatk\' && !config.intervals_enabled && wildcard.input_type == \'bam\' && (config.long_contig_mode == false)"', 'when = "config.variant_tool == \'gatk\' && !config.intervals_enabled && wildcard.input_type == \'bam\'"'),
         ],
-        "module": "test_plans.py",
-        "selector": "ExternalBamLongGuardPlanTest.test_flag_present_true_and_auto_do_not_schedule_short_external",
+        "module": 'test_plans.py',
+        "selector": 'ExternalBamLongGuardPlanTest.test_true_schedules_long_and_archive_not_short',
+    },
+
+    {
+        "name": 'cluster_auto_dual_twin_race_regression',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('(config.long_contig_mode == false)', '(config.long_contig_mode == false || (config.long_contig_mode == \'auto\' && !file_exists(\\"results/reference/.long_contig.flag\\")))'),
+            ('(config.long_contig_mode == true)', '(config.long_contig_mode != false && (config.long_contig_mode != \'auto\' || !file_exists(\\"results/reference/.short_contig.flag\\")))'),
+            ('    auto)\n        echo "ERROR: config.long_contig_mode=\'auto\' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1625). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2\n        exit 1\n        ;;\n', '    auto)\n        echo "SHORT" > "{output[0]}"\n        ;;\n'),
+        ],
+        "module": 'test_cluster_parity.py',
+        "selector": 'ClusterParityTest.test_cluster_auto_fails_fast_no_twins',
     },
     {
         "name": "filter_picard_explicit_python_prefix",

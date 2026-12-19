@@ -18,10 +18,13 @@
 #   joint_genotyping_enabled=true   GATK GenomicsDBImport + GenotypeGVCFs
 #                               (deepvariant: GLnexus joint genotyping)
 #   generate_filtered_vcf=true  GATK hard variant filtration (needs joint VCF)
-#   long_contig_mode='auto'     long-contig (CSI) VCF indexing when any contig
-#                               exceeds the TBI 512 Mb limit (auto/true/false;
-#                               interval-mode GATK chain emits .csi and keeps
-#                               GATK consumers on plain .vcf + .idx)
+#   long_contig_mode='false'    explicit indexing mode: false (default, TBI)
+#                               or true (CSI for references with any contig
+#                               > 536,870,911 bp); 'auto' fails fast because
+#                               engine 0.36.1 evaluates cluster when gates at
+#                               plan time (engine issue #1625). Long mode emits
+#                               .csi and keeps GATK consumers on plain .vcf +
+#                               .idx.
 #   callable_sites_enabled=true mosdepth/clam coverage + genmap mappability
 #                               -> results/callable_sites/callable_sites.bed
 #   modules_postprocess_enabled=true  postprocess module (needs callable BED)
@@ -73,15 +76,17 @@ intervals_min_contig_length = 0
 intervals_db_max_intervals_per_shard = 200
 # Maximum number of contigs per split-db shard.
 intervals_db_max_contigs_per_shard = 200
-# Long-contig (CSI) indexing mode: "auto" (default) decides from the reference
-# .fai whether any contig exceeds the TBI limit of 2**29 - 1 (536,870,911) bp
-# (upstream common.smk TBI_MAX_CONTIG_LENGTH / _resolve_long_contig_mode);
-# true forces long-contig (CSI) mode, false forces short-contig (TBI) mode.
-# Accepted values are TOML booleans or the strings "auto"/"true"/"false";
-# any other value fails fast in resolve_long_contig_mode (upstream ValueError).
-# Long-contig mode emits .csi indexes and keeps GATK consumers on plain VCFs
-# (.idx); short mode is byte-identical to a run without this key.
-long_contig_mode = "auto"
+# Long-contig (CSI) indexing mode: false (default) selects short-contig/TBI
+# twins; true selects long-contig/CSI twins. Values may be TOML booleans or
+# the strings "true"/"false". "auto" and any other value fail fast in
+# resolve_long_contig_mode: engine 0.36.1 evaluates `when` gates once at
+# cluster plan time before runtime state exists (engine issue #1625), so an
+# auto runtime selection would schedule both twins and race their outputs.
+# Set true for any reference with a contig > 2**29 - 1 = 536,870,911 bp
+# (upstream common.smk TBI_MAX_CONTIG_LENGTH), false otherwise. Long mode
+# emits .csi indexes and keeps GATK consumers on plain VCFs (.idx); short
+# mode produces .tbi and is byte-identical to a run without this key.
+long_contig_mode = "false"
 # bcftools mpileup minimum mapping quality (-q).
 bcftools_min_mapq = 20
 # bcftools mpileup minimum base quality (-Q).
@@ -298,7 +303,7 @@ conda = "envs/reference.yaml"
 
 [[rules]]
 name = "resolve_long_contig_mode"
-description = "Decide long-contig (CSI) vs short-contig (TBI) indexing mode from the reference .fai (upstream common.smk _resolve_long_contig_mode)"
+description = "Validate the explicit long-contig (CSI) vs short-contig (TBI) mode; auto fails fast (engine issue #1625)"
 input = ["results/reference/{config.reference_name}.fa.gz.fai"]
 output = ["results/reference/{config.reference_name}.contig_mode.txt"]
 when = "config.long_contig_mode != false"
@@ -309,51 +314,26 @@ mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f results/reference/.long_contig.flag results/reference/.short_contig.flag "{output[0]}"
 : > "{log}"
 MODE="{config.long_contig_mode}"
-LONG=0
 case "$MODE" in
     true)
-        LONG=1
         echo "mode=explicit-true" >> "{log}"
+        echo "LONG" > "{output[0]}"
         ;;
     false)
         echo "ERROR: resolve_long_contig_mode invoked with long_contig_mode=false; the when gate should have skipped this rule" | tee -a "{log}" >&2
         exit 1
         ;;
     auto)
-        if [ ! -s "{input[0]}" ]; then
-            echo "ERROR: reference .fai is missing or empty: {input[0]}" | tee -a "{log}" >&2
-            exit 1
-        fi
-        if ! MAXLEN=$(awk 'NF < 2 || $2 !~ /^[0-9]+$/ { bad=1; next } { if ($2 + 0 > m) m = $2 + 0 } END { if (bad) exit 1; print m + 0 }' "{input[0]}"); then
-            echo "ERROR: could not parse contig lengths from {input[0]}" | tee -a "{log}" >&2
-            exit 1
-        fi
-        case "$MAXLEN" in
-            ''|*[!0-9]*)
-                echo "ERROR: could not parse a contig length from {input[0]} (got '$MAXLEN')" | tee -a "{log}" >&2
-                exit 1
-                ;;
-        esac
-        if [ "$MAXLEN" -gt 536870911 ]; then
-            LONG=1
-        fi
-        echo "mode=auto max_contig_length=$MAXLEN" >> "{log}"
+        echo "ERROR: config.long_contig_mode='auto' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1625). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2
+        exit 1
         ;;
     *)
-        echo "ERROR: config.long_contig_mode must be true, false, or 'auto' (got '$MODE')" | tee -a "{log}" >&2
+        echo "ERROR: config.long_contig_mode must be true or false (got '$MODE'); 'auto' is rejected because engine 0.36.1 evaluates when gates at cluster plan time (issue #1625)" | tee -a "{log}" >&2
         exit 1
         ;;
 esac
-if [ "$LONG" = "1" ]; then
-    touch results/reference/.long_contig.flag
-    echo "LONG" > "{output[0]}"
-else
-    touch results/reference/.short_contig.flag
-    echo "SHORT" > "{output[0]}"
-fi
 [ -s "{output[0]}" ]
 """
-
 [rules.environment]
 conda = "envs/reference.yaml"
 
@@ -961,7 +941,7 @@ conda = "envs/samtools.yaml"
 name = "normalize_external_gvcf_for_gatk"
 description = "Normalize an external gVCF input (recompress + tabix index) for joint genotyping"
 input = ["{gvcf_path}"]
-when = "wildcard.input_type == 'gvcf' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "wildcard.input_type == 'gvcf' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -970,6 +950,7 @@ output = [
 log = "logs/normalize_external_gvcf_for_gatk/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/normalize_external_gvcf_XXXXXX")
@@ -992,7 +973,7 @@ conda = "envs/bcftools.yaml"
 name = "normalize_external_gvcf_for_gatk_long"
 description = "Normalize an external gVCF for joint genotyping (long-contig CSI; plain work .vcf + GATK .idx for GATK, compressed CSI archive for the gVCF deliverable)"
 input = ["{gvcf_path}"]
-when = "wildcard.input_type == 'gvcf' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "wildcard.input_type == 'gvcf' && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
@@ -1014,6 +995,7 @@ shell = """
 # disjoint by sample) and adds the archive to keep the port's gVCF
 # deliverable complete (deviation: see README).
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.tbi"
 mkdir -p results/gvcfs/work "$(dirname "{output[2]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}" "{output[2]}" "{output[3]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/normalize_external_gvcf_long_XXXXXX")
@@ -1169,7 +1151,7 @@ input = [
     "results/reference/{config.reference_name}.dict",
     "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz",
@@ -1178,6 +1160,7 @@ output = [
 log = "logs/gatk_haplotypecaller_interval/{sample}/{interval}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
@@ -1223,7 +1206,7 @@ input = [
     "results/reference/{config.reference_name}.dict",
     "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/interval_gvcfs/{sample}/{interval}.g.vcf",
 ]
@@ -1276,7 +1259,7 @@ input = [
     "results/reference/{config.reference_name}.dict",
     "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz",
@@ -1285,6 +1268,7 @@ output = [
 log = "logs/gatk_haplotypecaller_interval_markdup/{sample}/{interval}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
@@ -1330,7 +1314,7 @@ input = [
     "results/reference/{config.reference_name}.dict",
     "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/interval_gvcfs/{sample}/{interval}.g.vcf",
 ]
@@ -1383,7 +1367,7 @@ input = [
     "results/reference/{config.reference_name}.dict",
     "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && wildcard.input_type == 'bam' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && wildcard.input_type == 'bam' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz",
@@ -1392,6 +1376,7 @@ output = [
 log = "logs/gatk_haplotypecaller_interval_external/{sample}/{interval}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
@@ -1437,7 +1422,7 @@ input = [
     "results/reference/{config.reference_name}.dict",
     "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && wildcard.input_type == 'bam' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && wildcard.input_type == 'bam' && (config.long_contig_mode == true)"
 output = [
     "results/interval_gvcfs/{sample}/{interval}.g.vcf",
 ]
@@ -1483,7 +1468,7 @@ conda = "envs/gatk.yaml"
 name = "concat_interval_gvcfs"
 description = "Merge per-interval gVCFs into the per-sample gVCF (interval mode)"
 input = ["results/interval_gvcfs/{sample}/*.g.vcf.gz"]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && wildcard.input_type != 'gvcf' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && wildcard.input_type != 'gvcf' && (config.long_contig_mode == false)"
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
     "results/gvcfs/{sample}.g.vcf.gz.tbi",
@@ -1492,6 +1477,7 @@ depends_on = ["create_gvcf_intervals", "resolve_long_contig_mode"]
 log = "logs/concat_interval_gvcfs/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/concat_interval_gvcfs_XXXXXX")
@@ -1522,7 +1508,7 @@ output = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
 ]
-when = "config.intervals_enabled && config.variant_tool == 'gatk' && {meta.input_type} != 'gvcf' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.variant_tool == 'gatk' && {meta.input_type} != 'gvcf' && (config.long_contig_mode == true)"
 depends_on = ["create_gvcf_intervals", "resolve_long_contig_mode"]
 log = "logs/concat_interval_gvcfs_long/{sample}.txt"
 shell = """
@@ -1628,7 +1614,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.tbi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gatk_genomics_db/L{db_interval}.tar",
@@ -1688,7 +1674,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.csi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = [
     "results/gatk_genomics_db/L{db_interval}.tar",
 ]
@@ -1741,7 +1727,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/vcfs/intervals/L{db_interval}.vcf.gz",
@@ -1750,6 +1736,7 @@ output = [
 log = "logs/gatk_genotype_gvcfs_interval/{db_interval}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/intervals/L{db_interval}.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 EXTRACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oxo-joint-gvcf.XXXXXX")
@@ -1783,7 +1770,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/intervals/L{db_interval}.vcf",
 ]
@@ -1818,7 +1805,7 @@ conda = "envs/gatk.yaml"
 name = "concat_interval_vcfs"
 description = "Concatenate per-shard raw VCFs into the joint raw VCF (interval mode)"
 input = ["results/vcfs/intervals/*.vcf.gz"]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false)"
 output = [
     "results/vcfs/raw.vcf.gz",
     "results/vcfs/raw.vcf.gz.tbi",
@@ -1831,6 +1818,7 @@ depends_on = ["create_db_intervals", "resolve_long_contig_mode"]
 log = "logs/concat_interval_vcfs.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/concat_interval_vcfs_XXXXXX")
@@ -1857,7 +1845,7 @@ conda = "envs/bcftools.yaml"
 name = "concat_interval_vcfs_long"
 description = "Concatenate per-shard raw VCFs into the joint work VCF (interval mode, long-contig CSI; upstream gatk_genotype long chain — plain work/raw.vcf + .idx, compressed by compress_interval_raw_vcf)"
 input = ["results/vcfs/intervals/*.vcf"]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/work/raw.vcf",
     "results/vcfs/work/raw.vcf.idx",
@@ -1918,7 +1906,7 @@ input = [
     "results/vcfs/work/raw.vcf",
     "results/vcfs/work/raw.vcf.idx",
 ]
-when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.intervals_enabled && config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/raw.vcf.gz",
     "results/vcfs/raw.vcf.gz.csi",
@@ -1931,6 +1919,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/compress_interval_raw_vcf.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/compress_interval_raw_vcf_XXXXXX")
@@ -1966,7 +1955,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -1975,6 +1964,7 @@ output = [
 log = "logs/gatk_haplotypecaller/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
@@ -2014,7 +2004,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -2023,6 +2013,7 @@ output = [
 log = "logs/gatk_haplotypecaller_markdup/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
@@ -2062,7 +2053,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -2071,6 +2062,7 @@ output = [
 log = "logs/gatk_haplotypecaller_external/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
@@ -2110,7 +2102,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
@@ -2160,7 +2152,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && !config.intervals_enabled && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
@@ -2210,7 +2202,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam' && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
@@ -2262,7 +2254,7 @@ input = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
 ]
-when = "config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
     "results/gvcfs/{sample}.g.vcf.gz.csi",
@@ -2271,6 +2263,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/archive_gatk_gvcf/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_compress_XXXXXX")
@@ -2296,7 +2289,7 @@ input = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
 ]
-when = "config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
     "results/gvcfs/{sample}.g.vcf.gz.csi",
@@ -2305,6 +2298,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/archive_gatk_gvcf_markdup/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_compress_XXXXXX")
@@ -2330,7 +2324,7 @@ input = [
     "results/gvcfs/work/{sample}.g.vcf",
     "results/gvcfs/work/{sample}.g.vcf.idx",
 ]
-when = "config.variant_tool == 'gatk' && wildcard.input_type == 'bam' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'gatk' && wildcard.input_type == 'bam' && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
     "results/gvcfs/{sample}.g.vcf.gz.csi",
@@ -2339,6 +2333,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/archive_gatk_gvcf_external/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_compress_XXXXXX")
@@ -2367,7 +2362,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'deepvariant' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -2382,6 +2377,7 @@ temp_output = [
 log = "logs/deepvariant_call/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/deepvariant/{sample}.vcf.gz.csi" "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p results/deepvariant "$(dirname "{output[0]}")" "$(dirname "{output[2]}")" "$(dirname "{log}")"
 rm -f {output}
 # Intermediate tfrecords can take tens of GB per sample. Keep them in a
@@ -2427,7 +2423,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'deepvariant' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -2442,6 +2438,7 @@ temp_output = [
 log = "logs/deepvariant_call_markdup/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/deepvariant/{sample}.vcf.gz.csi" "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p results/deepvariant "$(dirname "{output[0]}")" "$(dirname "{output[2]}")" "$(dirname "{log}")"
 rm -f {output}
 # Intermediate tfrecords can take tens of GB per sample. Keep them in a
@@ -2487,7 +2484,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'deepvariant' && wildcard.input_type == 'bam' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && wildcard.input_type == 'bam' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
@@ -2502,6 +2499,7 @@ temp_output = [
 log = "logs/deepvariant_call_external/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/deepvariant/{sample}.vcf.gz.csi" "results/gvcfs/{sample}.g.vcf.gz.csi"
 mkdir -p results/deepvariant "$(dirname "{output[0]}")" "$(dirname "{output[2]}")" "$(dirname "{log}")"
 rm -f {output}
 # Intermediate tfrecords can take tens of GB per sample. Keep them in a
@@ -2553,7 +2551,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'deepvariant' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && (!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/deepvariant/{sample}.g.vcf",
     "results/deepvariant/{sample}.vcf",
@@ -2605,7 +2603,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'deepvariant' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && (config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr') && (config.long_contig_mode == true)"
 output = [
     "results/deepvariant/{sample}.g.vcf",
     "results/deepvariant/{sample}.vcf",
@@ -2657,7 +2655,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.variant_tool == 'deepvariant' && wildcard.input_type == 'bam' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && wildcard.input_type == 'bam' && (config.long_contig_mode == true)"
 output = [
     "results/deepvariant/{sample}.g.vcf",
     "results/deepvariant/{sample}.vcf",
@@ -2703,7 +2701,7 @@ conda = "envs/deepvariant.yaml"
 name = "archive_deepvariant_gvcf"
 description = "Compress and CSI-index the uncompressed long-contig DeepVariant gVCF into the durable gVCF deliverable"
 input = ["results/deepvariant/{sample}.g.vcf"]
-when = "config.variant_tool == 'deepvariant' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'deepvariant' && (config.long_contig_mode == true)"
 output = [
     "results/gvcfs/{sample}.g.vcf.gz",
     "results/gvcfs/{sample}.g.vcf.gz.csi",
@@ -2712,6 +2710,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/archive_deepvariant_gvcf/{sample}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/gvcfs/{sample}.g.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_compress_XXXXXX")
@@ -2741,7 +2740,7 @@ input = []
 expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = ["results/genomics_db/mapfile.txt"]
 log = "logs/create_db_mapfile.txt"
@@ -2760,7 +2759,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.csi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = ["results/genomics_db/mapfile.txt"]
 depends_on = ["resolve_long_contig_mode"]
 log = "logs/create_db_mapfile_long.txt"
@@ -2783,7 +2782,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.tbi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/gatk_genomics_db",
@@ -2849,7 +2848,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.csi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == true)"
 output = [
     "results/gatk_genomics_db",
     "results/gatk_genomics_db.tar",
@@ -2903,7 +2902,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/vcfs/raw.vcf.gz",
@@ -2916,6 +2915,7 @@ temp_output = [
 log = "logs/joint_genotype_gvcfs.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 EXTRACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oxo-joint-gvcf.XXXXXX")
@@ -2949,7 +2949,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/work/raw.vcf",
     "results/vcfs/work/raw.vcf.idx",
@@ -2993,7 +2993,7 @@ input = [
     "results/vcfs/work/raw.vcf",
     "results/vcfs/work/raw.vcf.idx",
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'gatk' && !config.intervals_enabled && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/raw.vcf.gz",
     "results/vcfs/raw.vcf.gz.csi",
@@ -3006,6 +3006,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/compress_joint_raw_vcf.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_compress_XXXXXX")
@@ -3035,7 +3036,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.tbi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'deepvariant' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'deepvariant' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/vcfs/raw.vcf.gz",
@@ -3048,6 +3049,7 @@ temp_output = [
 log = "logs/glnexus_joint.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/glnexus_joint_XXXXXX")
@@ -3084,7 +3086,7 @@ expand_inputs = [
     { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
     { pattern = "results/gvcfs/{sample}.g.vcf.gz.csi", variables = { sample = "config.samples_list" } },
 ]
-when = "config.joint_genotyping_enabled && config.variant_tool == 'deepvariant' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.variant_tool == 'deepvariant' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/raw.vcf.gz",
     "results/vcfs/raw.vcf.gz.csi",
@@ -3097,6 +3099,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/glnexus_joint_long.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/glnexus_joint_long_XXXXXX")
@@ -3184,7 +3187,7 @@ input = [
     "results/bams/markdup/*.bam",
     "results/bams/input/*.bam",
 ]
-when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/vcfs/regions/{region}.vcf.gz",
@@ -3197,6 +3200,7 @@ temp_output = [
 log = "logs/bcftools_call/{region}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/regions/{region}.vcf.gz.csi"
 mkdir -p results/vcfs/regions "$(dirname "{log}")"
 : > {log}
 rm -f "{output[0]}" "{output[1]}"
@@ -3265,7 +3269,7 @@ input = [
     "results/bams/markdup/*.bam",
     "results/bams/input/*.bam",
 ]
-when = "config.variant_tool == 'bcftools' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/regions/{region}.vcf.gz",
     "results/vcfs/regions/{region}.vcf.gz.csi",
@@ -3278,6 +3282,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/bcftools_call_long/{region}.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/regions/{region}.vcf.gz.tbi"
 mkdir -p results/vcfs/regions "$(dirname "{log}")"
 : > {log}
 rm -f "{output[0]}" "{output[1]}"
@@ -3338,7 +3343,7 @@ conda = "envs/bcftools.yaml"
 name = "bcftools_concat_regions"
 description = "Concatenate per-region VCFs into the cohort raw VCF (bcftools caller)"
 input = ["results/vcfs/regions/*.vcf.gz"]
-when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == false)"
 output = [
     "results/vcfs/raw.vcf.gz",
     "results/vcfs/raw.vcf.gz.tbi",
@@ -3354,6 +3359,7 @@ shell = """
 # the files one at a time; -a would open them all at once, which exceeds the
 # open-file limit on fragmented assemblies (v2.3.0 -f LIST).
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_concat_XXXXXX")
@@ -3382,7 +3388,7 @@ conda = "envs/bcftools.yaml"
 name = "bcftools_concat_regions_long"
 description = "Concatenate per-region VCFs into the cohort raw VCF (bcftools caller, long-contig CSI indexing)"
 input = ["results/vcfs/regions/*.vcf.gz"]
-when = "config.variant_tool == 'bcftools' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/raw.vcf.gz",
     "results/vcfs/raw.vcf.gz.csi",
@@ -3395,6 +3401,7 @@ depends_on = ["bcftools_regions", "resolve_long_contig_mode"]
 log = "logs/bcftools_concat_regions_long.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/raw.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_concat_long_XXXXXX")
@@ -3433,7 +3440,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.joint_genotyping_enabled && config.generate_filtered_vcf && config.variant_tool == 'gatk' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.generate_filtered_vcf && config.variant_tool == 'gatk' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/vcfs/filtered.vcf.gz",
@@ -3442,6 +3449,7 @@ output = [
 log = "logs/variant_filtration.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/filtered.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 gatk VariantFiltration \
@@ -3483,7 +3491,7 @@ input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/reference/{config.reference_name}.dict",
 ]
-when = "config.joint_genotyping_enabled && config.generate_filtered_vcf && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.generate_filtered_vcf && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/work/filtered.vcf",
     "results/vcfs/work/filtered.vcf.idx",
@@ -3532,7 +3540,7 @@ input = [
     "results/vcfs/work/filtered.vcf",
     "results/vcfs/work/filtered.vcf.idx",
 ]
-when = "config.joint_genotyping_enabled && config.generate_filtered_vcf && config.variant_tool == 'gatk' && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.joint_genotyping_enabled && config.generate_filtered_vcf && config.variant_tool == 'gatk' && (config.long_contig_mode == true)"
 output = [
     "results/vcfs/filtered.vcf.gz",
     "results/vcfs/filtered.vcf.gz.csi",
@@ -3541,6 +3549,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/compress_filtered_vcf.txt"
 shell = """
 set -euo pipefail
+rm -f "results/vcfs/filtered.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_compress_XXXXXX")
@@ -4074,7 +4083,7 @@ input = [
     "results/vcfs/raw.vcf.gz",
     "results/postprocess/include_samples.txt",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/postprocess/basic.vcf.gz",
@@ -4091,6 +4100,7 @@ shell = """
 # alone would match any record with a * allele, so require it to be the only
 # one (v2.3.0).
 set -euo pipefail
+rm -f "results/postprocess/basic.vcf.gz.csi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/postprocess_basic_filter_XXXXXX")
@@ -4118,7 +4128,7 @@ input = [
     "results/vcfs/raw.vcf.gz",
     "results/postprocess/include_samples.txt",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"
 output = [
     "results/postprocess/basic.vcf.gz",
     "results/postprocess/basic.vcf.gz.csi",
@@ -4135,6 +4145,7 @@ shell = """
 # alone would match any record with a * allele, so require it to be the only
 # one (v2.3.0).
 set -euo pipefail
+rm -f "results/postprocess/basic.vcf.gz.tbi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/postprocess_basic_filter_long_XXXXXX")
@@ -4207,7 +4218,7 @@ input = [
     "results/postprocess/basic.vcf.gz",
     "results/postprocess/basic.vcf.gz.tbi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/postprocess/filtered.vcf.gz",
@@ -4220,6 +4231,7 @@ shell = """
 # base; -T also streams instead of seeking per interval (v2.3.0). Excluded
 # scaffolds are now removed by update_bed, so no -t ^ branch is needed.
 set -euo pipefail
+rm -f "results/postprocess/filtered.vcf.gz.csi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 UPPER_BOUND=$(awk -v m="{config.postprocess_maf}" 'BEGIN { printf "%.6g", 1-m }')
@@ -4245,7 +4257,7 @@ input = [
     "results/postprocess/basic.vcf.gz",
     "results/postprocess/basic.vcf.gz.csi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"
 output = [
     "results/postprocess/filtered.vcf.gz",
     "results/postprocess/filtered.vcf.gz.csi",
@@ -4256,6 +4268,7 @@ shell = """
 # -T keeps a record when its POS is callable (see short twin); excluded
 # scaffolds are removed by update_bed.
 set -euo pipefail
+rm -f "results/postprocess/filtered.vcf.gz.tbi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 UPPER_BOUND=$(awk -v m="{config.postprocess_maf}" 'BEGIN { printf "%.6g", 1-m }')
@@ -4279,7 +4292,7 @@ input = [
     "results/postprocess/filtered.vcf.gz",
     "results/postprocess/filtered.vcf.gz.tbi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/postprocess/clean_indels.vcf.gz",
@@ -4288,6 +4301,7 @@ output = [
 log = "logs/postprocess/subset_indels.txt"
 shell = """
 set -euo pipefail
+rm -f "results/postprocess/clean_indels.vcf.gz.csi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 bcftools view -v indels -O z -o "{output[0]}" "{input[0]}"
@@ -4309,7 +4323,7 @@ input = [
     "results/postprocess/filtered.vcf.gz",
     "results/postprocess/filtered.vcf.gz.csi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"
 output = [
     "results/postprocess/clean_indels.vcf.gz",
     "results/postprocess/clean_indels.vcf.gz.csi",
@@ -4318,6 +4332,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/postprocess/subset_indels_long.txt"
 shell = """
 set -euo pipefail
+rm -f "results/postprocess/clean_indels.vcf.gz.tbi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 bcftools view -v indels -O z -o "{output[0]}" "{input[0]}"
@@ -4338,7 +4353,7 @@ input = [
     "results/postprocess/filtered.vcf.gz",
     "results/postprocess/filtered.vcf.gz.tbi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/postprocess/clean_snps_prefilter.vcf.gz",
@@ -4351,6 +4366,7 @@ temp_output = [
 log = "logs/postprocess/subset_snps.txt"
 shell = """
 set -euo pipefail
+rm -f "results/postprocess/clean_snps_prefilter.vcf.gz.csi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 bcftools view -v snps -e 'TYPE ~ "indel"' -O z -o "{output[0]}" "{input[0]}"
@@ -4372,7 +4388,7 @@ input = [
     "results/postprocess/filtered.vcf.gz",
     "results/postprocess/filtered.vcf.gz.csi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"
 output = [
     "results/postprocess/clean_snps_prefilter.vcf.gz",
     "results/postprocess/clean_snps_prefilter.vcf.gz.csi",
@@ -4385,6 +4401,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/postprocess/subset_snps_long.txt"
 shell = """
 set -euo pipefail
+rm -f "results/postprocess/clean_snps_prefilter.vcf.gz.tbi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
 bcftools view -v snps -e 'TYPE ~ "indel"' -O z -o "{output[0]}" "{input[0]}"
@@ -4405,7 +4422,7 @@ input = [
     "results/postprocess/clean_snps_prefilter.vcf.gz",
     "results/postprocess/clean_snps_prefilter.vcf.gz.tbi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\"results/reference/.long_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
 output = [
     "results/postprocess/keep_snp_positions.txt",
@@ -4416,6 +4433,7 @@ temp_output = ["results/postprocess/keep_snp_positions.txt"]
 log = "logs/postprocess/drop_indel_snps.txt"
 shell = """
 set -euo pipefail
+rm -f "results/postprocess/clean_snps.vcf.gz.csi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}" "{output[2]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/postprocess_drop_indel_snps_XXXXXX")
@@ -4454,7 +4472,7 @@ input = [
     "results/postprocess/clean_snps_prefilter.vcf.gz",
     "results/postprocess/clean_snps_prefilter.vcf.gz.csi",
 ]
-when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\"results/reference/.short_contig.flag\")))"
+when = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"
 output = [
     "results/postprocess/keep_snp_positions.txt",
     "results/postprocess/clean_snps.vcf.gz",
@@ -4465,6 +4483,7 @@ depends_on = ["resolve_long_contig_mode"]
 log = "logs/postprocess/drop_indel_snps_long.txt"
 shell = """
 set -euo pipefail
+rm -f "results/postprocess/clean_snps.vcf.gz.tbi"
 mkdir -p results/postprocess "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}" "{output[2]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/postprocess_drop_indel_snps_long_XXXXXX")
