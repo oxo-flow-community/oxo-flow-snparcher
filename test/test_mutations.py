@@ -93,13 +93,34 @@ MUTATIONS = [
         "selector": "QcPlinkTest.test_numeric_pca_cap_and_grm_maf_floor",
     },
     {
-        "name": 'auto_silently_succeeds',
+        "name": 'auto_guard_and_resolve_accept_auto',
         "path": 'main.oxoflow',
         "replacements": [
-            ('    auto)\n        echo "ERROR: config.long_contig_mode=\'auto\' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1625). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2\n        exit 1\n        ;;\n', '    auto)\n        echo "SHORT" > "{output[0]}"\n        ;;\n'),
+            ('when = "!(config.long_contig_mode == true) && !(config.long_contig_mode == \'true\') && !(config.long_contig_mode == false) && !(config.long_contig_mode == \'false\')"', 'when = "false"'),
+            ('    auto)\n        echo "ERROR: config.long_contig_mode=\'auto\' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1627). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2\n        exit 1\n        ;;\n', '    auto)\n        echo "SHORT" > "{output[0]}"\n        ;;\n'),
         ],
         "module": 'test_plans.py',
         "selector": 'LongModeRuntimeTest.test_runtime_explicit_modes_execute_one_twin_and_auto_fails',
+    },
+
+    {
+        "name": 'guard_disabled_typed_invalid_accepted',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('when = "!(config.long_contig_mode == true) && !(config.long_contig_mode == \'true\') && !(config.long_contig_mode == false) && !(config.long_contig_mode == \'false\')"', 'when = "false"'),
+        ],
+        "module": 'test_plans.py',
+        "selector": 'LongModeRuntimeTest.test_runtime_toml_typed_invalid_values_fail_fast',
+    },
+
+    {
+        "name": 'guard_disabled_cluster_typed_invalid_accepted',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('when = "!(config.long_contig_mode == true) && !(config.long_contig_mode == \'true\') && !(config.long_contig_mode == false) && !(config.long_contig_mode == \'false\')"', 'when = "false"'),
+        ],
+        "module": 'test_cluster_parity.py',
+        "selector": 'ClusterParityTest.test_cluster_toml_typed_invalid_modes_fail_fast',
     },
     {
         "name": "prepare_reference_gunzip_failure_masked",
@@ -132,7 +153,7 @@ MUTATIONS = [
         "name": 'long_gate_allows_auto',
         "path": 'main.oxoflow',
         "replacements": [
-            ('(config.long_contig_mode == true)', '(config.long_contig_mode != false)'),
+            ('&& (config.long_contig_mode == true)', '&& (config.long_contig_mode != false)'),
         ],
         "module": 'test_plans.py',
         "selector": 'LongContigModePlanTest.test_auto_and_invalid_never_schedule_twins',
@@ -142,7 +163,7 @@ MUTATIONS = [
         "name": 'short_gate_allows_auto',
         "path": 'main.oxoflow',
         "replacements": [
-            ('(config.long_contig_mode == false)', "(config.long_contig_mode == false || config.long_contig_mode == 'auto')"),
+            ('&& (config.long_contig_mode == false)', "&& (config.long_contig_mode == false || config.long_contig_mode == 'auto')"),
         ],
         "module": 'test_plans.py',
         "selector": 'LongContigModePlanTest.test_auto_and_invalid_never_schedule_twins',
@@ -162,12 +183,73 @@ MUTATIONS = [
         "name": 'cluster_auto_dual_twin_race_regression',
         "path": 'main.oxoflow',
         "replacements": [
-            ('(config.long_contig_mode == false)', '(config.long_contig_mode == false || (config.long_contig_mode == \'auto\' && !file_exists(\\"results/reference/.long_contig.flag\\")))'),
-            ('(config.long_contig_mode == true)', '(config.long_contig_mode != false && (config.long_contig_mode != \'auto\' || !file_exists(\\"results/reference/.short_contig.flag\\")))'),
-            ('    auto)\n        echo "ERROR: config.long_contig_mode=\'auto\' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1625). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2\n        exit 1\n        ;;\n', '    auto)\n        echo "SHORT" > "{output[0]}"\n        ;;\n'),
+            ('when = "!(config.long_contig_mode == true) && !(config.long_contig_mode == \'true\') && !(config.long_contig_mode == false) && !(config.long_contig_mode == \'false\')"', 'when = "false"'),
+            ('&& (config.long_contig_mode == false)', '&& (config.long_contig_mode == false || (config.long_contig_mode == \'auto\' && !file_exists(\\"results/reference/.long_contig.flag\\")))'),
+            ('&& (config.long_contig_mode == true)', '&& (config.long_contig_mode != false && (config.long_contig_mode != \'auto\' || !file_exists(\\"results/reference/.short_contig.flag\\")))'),
+            ('    auto)\n        echo "ERROR: config.long_contig_mode=\'auto\' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1627). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2\n        exit 1\n        ;;\n', '    auto)\n        echo "SHORT" > "{output[0]}"\n        ;;\n'),
         ],
         "module": 'test_cluster_parity.py',
         "selector": 'ClusterParityTest.test_cluster_auto_fails_fast_no_twins',
+    },
+
+    {
+        "name": 'postprocess_long_gate_removed_static_audit',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('name = "postprocess_drop_indel_snps_long"\ndescription = "Remove SNPs that overlap indels (genotype length > 1) (long-contig CSI indexing)"\ninput = [\n    "results/postprocess/clean_snps_prefilter.vcf.gz",\n    "results/postprocess/clean_snps_prefilter.vcf.gz.csi",\n]\nwhen = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"', 'name = "postprocess_drop_indel_snps_long"\ndescription = "Remove SNPs that overlap indels (genotype length > 1) (long-contig CSI indexing)"\ninput = [\n    "results/postprocess/clean_snps_prefilter.vcf.gz",\n    "results/postprocess/clean_snps_prefilter.vcf.gz.csi",\n]\nwhen = "config.modules_postprocess_enabled && config.callable_sites_enabled"'),
+        ],
+        "module": 'test_env_pins.py',
+        "selector": 'EnvPinAuditTest.test_long_contig_gates_are_plan_time_static',
+    },
+
+    {
+        "name": 'postprocess_long_gate_removed_plan_audit',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('name = "postprocess_drop_indel_snps_long"\ndescription = "Remove SNPs that overlap indels (genotype length > 1) (long-contig CSI indexing)"\ninput = [\n    "results/postprocess/clean_snps_prefilter.vcf.gz",\n    "results/postprocess/clean_snps_prefilter.vcf.gz.csi",\n]\nwhen = "config.modules_postprocess_enabled && config.callable_sites_enabled && (config.long_contig_mode == true)"', 'name = "postprocess_drop_indel_snps_long"\ndescription = "Remove SNPs that overlap indels (genotype length > 1) (long-contig CSI indexing)"\ninput = [\n    "results/postprocess/clean_snps_prefilter.vcf.gz",\n    "results/postprocess/clean_snps_prefilter.vcf.gz.csi",\n]\nwhen = "config.modules_postprocess_enabled && config.callable_sites_enabled"'),
+        ],
+        "module": 'test_plans.py',
+        "selector": 'LongContigModePlanTest.test_auto_and_invalid_never_schedule_twins',
+    },
+
+    {
+        "name": 'index_cleanup_lines_removed',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('rm -f "results/deepvariant/{sample}.vcf.gz.csi" "results/gvcfs/{sample}.g.vcf.gz.csi"', ''),
+            ('rm -f "results/gvcfs/{sample}.g.vcf.gz.csi"', ''),
+            ('rm -f "results/gvcfs/{sample}.g.vcf.gz.tbi"', ''),
+            ('rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz.csi"', ''),
+            ('rm -f "results/postprocess/basic.vcf.gz.csi"', ''),
+            ('rm -f "results/postprocess/basic.vcf.gz.tbi"', ''),
+            ('rm -f "results/postprocess/clean_indels.vcf.gz.csi"', ''),
+            ('rm -f "results/postprocess/clean_indels.vcf.gz.tbi"', ''),
+            ('rm -f "results/postprocess/clean_snps.vcf.gz.csi"', ''),
+            ('rm -f "results/postprocess/clean_snps.vcf.gz.tbi"', ''),
+            ('rm -f "results/postprocess/clean_snps_prefilter.vcf.gz.csi"', ''),
+            ('rm -f "results/postprocess/clean_snps_prefilter.vcf.gz.tbi"', ''),
+            ('rm -f "results/postprocess/filtered.vcf.gz.csi"', ''),
+            ('rm -f "results/postprocess/filtered.vcf.gz.tbi"', ''),
+            ('rm -f "results/vcfs/filtered.vcf.gz.csi"', ''),
+            ('rm -f "results/vcfs/filtered.vcf.gz.tbi"', ''),
+            ('rm -f "results/vcfs/intervals/L{db_interval}.vcf.gz.csi"', ''),
+            ('rm -f "results/vcfs/raw.vcf.gz.csi"', ''),
+            ('rm -f "results/vcfs/raw.vcf.gz.tbi"', ''),
+            ('rm -f "results/vcfs/regions/{region}.vcf.gz.csi"', ''),
+            ('rm -f "results/vcfs/regions/{region}.vcf.gz.tbi"', ''),
+        ],
+        "module": 'test_index_cleanup.py',
+        "selector": 'IndexCleanupTest.test_every_index_producing_short_long_twin_clears_opposite_index',
+    },
+
+    {
+        "name": 'resolve_false_writes_wrong_mode',
+        "path": 'main.oxoflow',
+        "replacements": [
+            ('        echo "mode=explicit-false" >> "{log}"\n        echo "SHORT" > "{output[0]}"', '        echo "mode=explicit-false" >> "{log}"\n        echo "WRONG" > "{output[0]}"'),
+        ],
+        "module": 'test_rules_core.py',
+        "selector": 'ResolveLongContigModeTest.test_true_and_false_write_long_and_short_and_clear_legacy_flags',
     },
     {
         "name": "filter_picard_explicit_python_prefix",

@@ -2,7 +2,7 @@
 """Executed cluster-path parity tests using engine v0.36.1 + vendored mock SLURM.
 
 The engine's cluster executor evaluates rule `when` gates once at plan time
-before any job runs (issue #1625), unlike the local executor's dispatch-time
+before any job runs (issue #1627; related #1625), unlike the local executor's dispatch-time
 re-check.  These tests execute the actual rule `when` strings and resolve
 shell from main.oxoflow through the real cluster path with a mock SLURM
 scheduler, proving short/long/archive twins and interval twins never race.
@@ -85,12 +85,19 @@ class ClusterParityTest(unittest.TestCase):
             'reference_name = "ref"', f"long_contig_mode = {mode}",
         ]
         parts.extend(extra_config)
+        guard = RULES["validate_long_contig_mode"]
         parts += [
             "[[sample_groups]]", sample_block,
+            "[[rules]]", 'name = "validate_long_contig_mode"',
+            "input = []", "output = []",
+            f"when = {json.dumps(guard['when'])}",
+            'log = "logs/validate_long_contig_mode.txt"',
+            f"shell = {json.dumps(guard['shell'])}", "",
             "[[rules]]", 'name = "resolve_long_contig_mode"',
-            'input = ["results/reference/ref.fa.gz.fai"]',
+            "input = []",
             'output = ["results/reference/ref.contig_mode.txt"]',
             f"when = {json.dumps(RESOLVE['when'])}",
+            "depends_on = " + json.dumps(RESOLVE.get("depends_on") or []),
             'log = "logs/resolve_long_contig_mode.txt"',
             f"shell = {json.dumps(RESOLVE['shell'])}", "",
         ]
@@ -246,12 +253,18 @@ class ClusterParityTest(unittest.TestCase):
         return (self.tmp / rel).read_text().strip()
 
     def _error_text(self, proc):
-        log = self.tmp / "logs/resolve_long_contig_mode.txt"
-        return proc.stdout + proc.stderr + (log.read_text() if log.exists() else "")
+        text = proc.stdout + proc.stderr
+        for rel in ("logs/resolve_long_contig_mode.txt",
+                    "logs/validate_long_contig_mode.txt"):
+            log = self.tmp / rel
+            if log.exists():
+                text += log.read_text()
+        return text
 
     def _assert_short_state(self, calls, gz="SHORT", tbi="short-tbi",
                             prefix="results/gvcfs/s1"):
         self.assertEqual(calls, ["SHORT"])
+        self.assertEqual(self._txt("results/reference/ref.contig_mode.txt"), "SHORT")
         self.assertEqual(self._txt(prefix + ".g.vcf.gz"), gz)
         self.assertEqual(self._txt(prefix + ".g.vcf.gz.tbi"), tbi)
         self.assertFalse((self.tmp / (prefix + ".g.vcf.gz.csi")).exists())
@@ -259,6 +272,7 @@ class ClusterParityTest(unittest.TestCase):
 
     def _assert_long_state(self, calls):
         self.assertEqual(calls, ["LONG", "ARCHIVE"])
+        self.assertEqual(self._txt("results/reference/ref.contig_mode.txt"), "LONG")
         self.assertEqual(self._txt("results/gvcfs/s1.g.vcf.gz"), "ARCHIVE")
         self.assertEqual(self._txt("results/gvcfs/s1.g.vcf.gz.csi"), "long-csi")
         self.assertFalse((self.tmp / "results/gvcfs/s1.g.vcf.gz.tbi").exists())
@@ -271,9 +285,10 @@ class ClusterParityTest(unittest.TestCase):
         gvcf_dir = self.tmp / "results/gvcfs"
         if gvcf_dir.exists():
             self.assertEqual([p for p in gvcf_dir.rglob("*") if p.is_file()], [])
+        self.assertFalse((self.tmp / "results/reference/ref.contig_mode.txt").exists())
         text = self._error_text(proc)
         self.assertIn("auto", text)
-        self.assertIn("1625", text)
+        self.assertIn("1627", text)
 
     def test_cluster_fresh_default_false_true_auto(self):
         cases = [
@@ -301,6 +316,29 @@ class ClusterParityTest(unittest.TestCase):
         wf = self._write_standard("auto_only", '\"auto\"')
         proc = self._run(wf)
         self._assert_auto_failed(proc)
+
+    def test_cluster_toml_typed_invalid_modes_fail_fast(self):
+        literals = ["1", "0", "2", "-1", "1.0", "[]", '["true"]', "{x=1}"]
+        for i, literal in enumerate(literals):
+            with self.subTest(literal=literal):
+                self._reset()
+                wf = self._write_standard(f"typed{i}", literal)
+                proc = self._run(wf)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(self._calls(), [])
+                gvcf_dir = self.tmp / "results/gvcfs"
+                if gvcf_dir.exists():
+                    self.assertEqual(
+                        [p for p in gvcf_dir.rglob("*") if p.is_file()], [])
+                self.assertFalse(
+                    (self.tmp / "results/reference/ref.contig_mode.txt").exists())
+                self.assertTrue(
+                    (self.tmp / "logs/validate_long_contig_mode.txt").is_file())
+                text = self._error_text(proc)
+                self.assertIn("long_contig_mode", text)
+                self.assertIn("1627", text)
+                self.assertIn("TOML boolean", text)
+                self.assertIn("lists, tables", text)
 
     def test_cluster_rerun_and_reference_flip_wildcard_twins(self):
         for i, (mode, expected) in enumerate((
@@ -387,7 +425,7 @@ class ClusterParityTest(unittest.TestCase):
                 proc = self._run(wf)
                 if expected == "short":
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                    self.assertEqual(self._calls("short_calls.txt"), ["0000", "0001"])
+                    self.assertEqual(sorted(self._calls("short_calls.txt")), ["0000", "0001"])
                     self.assertEqual(self._calls("long_calls.txt"), [])
                     self.assertEqual(self._calls("archive_calls.txt"), [])
                     for iv in ("0000", "0001"):
@@ -406,7 +444,7 @@ class ClusterParityTest(unittest.TestCase):
                 elif expected == "long":
                     self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                     self.assertEqual(self._calls("short_calls.txt"), [])
-                    self.assertEqual(self._calls("long_calls.txt"), ["0000", "0001"])
+                    self.assertEqual(sorted(self._calls("long_calls.txt")), ["0000", "0001"])
                     self.assertEqual(self._calls("archive_calls.txt"),
                                      ["INTERVAL_ARCHIVE"])
                     for iv in ("0000", "0001"):
@@ -444,11 +482,11 @@ class ClusterParityTest(unittest.TestCase):
         wf = self._write_intervals("iv_rerun", "false")
         p1 = self._run(wf)
         self.assertEqual(p1.returncode, 0, p1.stdout + p1.stderr)
-        self.assertEqual(self._calls("short_calls.txt"), ["0000", "0001"])
+        self.assertEqual(sorted(self._calls("short_calls.txt")), ["0000", "0001"])
         p2 = self._run(wf, rerun=True)
         self.assertEqual(p2.returncode, 0, p2.stdout + p2.stderr)
-        self.assertEqual(self._calls("short_calls.txt"),
-                         ["0000", "0001", "0000", "0001"])
+        self.assertEqual(sorted(self._calls("short_calls.txt")),
+                         ["0000", "0000", "0001", "0001"])
         self.assertEqual(self._calls("long_calls.txt"), [])
         self.assertFalse((self.tmp / "results/gvcfs/s1.g.vcf.gz.csi").exists())
 

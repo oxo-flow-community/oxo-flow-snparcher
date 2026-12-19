@@ -106,13 +106,14 @@ class PlanGatesTest(PlanCase):
     def test_default_plan_runs_core_and_skips_gated_branches(self):
         data = self.run_plan(samples="first:3")
         for rule in ("prepare_reference", "index_reference",
+                     "resolve_long_contig_mode",
                      "fastp", "bwa_mem", "merge_library_bams",
                      "merge_library_level_bams", "index_bam_csi",
                      "gatk_haplotypecaller", "collect_fastp_stats", "bam_stats",
                      "parse_bam_stats", "combine_qc_metrics"):
             self.assert_run(data, rule)
-        for rule in ("resolve_long_contig_mode",
-                     "markdup_library", "merge_dedup_libraries",
+        self.assert_skip(data, "validate_long_contig_mode")
+        for rule in ("markdup_library", "merge_dedup_libraries",
                      "index_bam_csi_markdup", "gatk_haplotypecaller_markdup",
                      "joint_genomics_db_import", "joint_genotype_gvcfs",
                      "variant_filtration", "mosdepth", "clam_collect", "genmap_index",
@@ -239,15 +240,28 @@ class PlanGatesTest(PlanCase):
 class LongContigModePlanTest(PlanCase):
     def _gate_sets(self):
         wf = tomllib.loads((ROOT / "main.oxoflow").read_text())
-        short_gated, long_gated = [], []
-        for rule in wf["rules"]:
-            when = rule.get("when", "")
-            if "config.long_contig_mode == false" in when:
-                short_gated.append(rule["name"])
-            if "config.long_contig_mode == true" in when:
-                long_gated.append(rule["name"])
+        rules = {r["name"]: r for r in wf["rules"]}
+        long_gated = sorted(
+            n for n in rules
+            if n.endswith("_long") or n.startswith("archive_") or n.startswith("compress_")
+        )
+        short_gated = {
+            n for n, r in rules.items()
+            if any(o.endswith(".gz.tbi") for o in r.get("output", []))
+        }
+        short_gated |= {
+            n[:-5] for n in long_gated if n.endswith("_long") and n[:-5] in rules
+        }
         self.assertTrue(short_gated and long_gated)
-        return short_gated, long_gated
+        for name in short_gated:
+            when = rules[name].get("when", "")
+            self.assertIn("config.long_contig_mode == false", when,
+                          f"{name}: missing static short-mode gate")
+        for name in long_gated:
+            when = rules[name].get("when", "")
+            self.assertIn("config.long_contig_mode == true", when,
+                          f"{name}: missing static long-mode gate")
+        return sorted(short_gated), long_gated
 
     def _assert_gate_consistent(self, data, mode):
         short_gated, long_gated = self._gate_sets()
@@ -262,6 +276,13 @@ class LongContigModePlanTest(PlanCase):
         return self.custom_workflow(
             name, 'long_contig_mode = "false"', f"long_contig_mode = {literal}")
 
+    def _assert_validation_planned(self, data, invalid):
+        self.assert_run(data, "resolve_long_contig_mode")
+        if invalid:
+            self.assert_run(data, "validate_long_contig_mode")
+        else:
+            self.assert_skip(data, "validate_long_contig_mode")
+
     def test_default_is_false_and_schedules_short_only(self):
         wf = tomllib.loads((ROOT / "main.oxoflow").read_text())
         self.assertIn(wf["config"]["long_contig_mode"], (False, "false"))
@@ -270,7 +291,7 @@ class LongContigModePlanTest(PlanCase):
              "callable_sites_enabled=true", "modules_postprocess_enabled=true"],
             samples="first:1",
         )
-        self.assert_skip(data, "resolve_long_contig_mode")
+        self._assert_validation_planned(data, invalid=False)
         self.assert_run(data, "gatk_haplotypecaller")
         self.assert_not_run(data, "gatk_haplotypecaller_long")
         self.assert_not_run(data, "archive_gatk_gvcf")
@@ -279,36 +300,36 @@ class LongContigModePlanTest(PlanCase):
         self.assert_run(data, "postprocess_basic_filter")
         self.assert_not_run(data, "postprocess_basic_filter_long")
         self._assert_gate_consistent(data, "false")
-        # stale legacy marker files must not influence the plan
+        # Legacy marker files are ignored by dry-run plans and left untouched.
         self.write("results/reference/.long_contig.flag", "LONG\n")
         self.write("results/reference/.short_contig.flag", "SHORT\n")
         data = self.run_plan(["joint_genotyping_enabled=true"], samples="first:1")
         self.assert_run(data, "gatk_haplotypecaller")
         self.assert_not_run(data, "gatk_haplotypecaller_long")
-        self.assertFalse((self.tmp / "results/reference/.long_contig.flag")
-                         .read_text() == "")
+        self.assertEqual(
+            (self.tmp / "results/reference/.long_contig.flag").read_text(), "LONG\n")
+        self.assertEqual(
+            (self.tmp / "results/reference/.short_contig.flag").read_text(), "SHORT\n")
 
     def test_explicit_false_bool_and_string_schedules_short_only(self):
-        for literal in ("false", '"false"'):
+        for i, literal in enumerate(("false", '"false"')):
             with self.subTest(literal=literal):
-                wf = self._custom_mode_workflow(
-                    "mode_false_" + literal.strip('"') + ".oxoflow", literal)
+                wf = self._custom_mode_workflow(f"mode_false_{i}.oxoflow", literal)
                 data = self.run_plan(
                     ["joint_genotyping_enabled=true",
                      "generate_filtered_vcf=true"],
                     workflow=wf, samples="first:1",
                 )
-                self.assert_skip(data, "resolve_long_contig_mode")
+                self._assert_validation_planned(data, invalid=False)
                 self.assert_run(data, "gatk_haplotypecaller")
                 self.assert_not_run(data, "gatk_haplotypecaller_long")
                 self.assert_not_run(data, "archive_gatk_gvcf")
                 self._assert_gate_consistent(data, "false")
 
     def test_explicit_true_bool_and_string_schedules_long_only(self):
-        for literal in ("true", '"true"'):
+        for i, literal in enumerate(("true", '"true"')):
             with self.subTest(literal=literal):
-                wf = self._custom_mode_workflow(
-                    "mode_true_" + literal.strip('"') + ".oxoflow", literal)
+                wf = self._custom_mode_workflow(f"mode_true_{i}.oxoflow", literal)
                 data = self.run_plan(
                     ["joint_genotyping_enabled=true",
                      "generate_filtered_vcf=true",
@@ -316,7 +337,7 @@ class LongContigModePlanTest(PlanCase):
                      "modules_postprocess_enabled=true"],
                     workflow=wf, samples="first:1",
                 )
-                self.assert_run(data, "resolve_long_contig_mode")
+                self._assert_validation_planned(data, invalid=False)
                 self.assert_run(data, "gatk_haplotypecaller_long")
                 self.assert_not_run(data, "gatk_haplotypecaller")
                 self.assert_run(data, "archive_gatk_gvcf")
@@ -334,6 +355,7 @@ class LongContigModePlanTest(PlanCase):
             ["joint_genotyping_enabled=true", "generate_filtered_vcf=true"],
             workflow=wf, samples="first:1",
         )
+        self._assert_validation_planned(data, invalid=False)
         self.assert_run(data, "gatk_haplotypecaller_long")
         self.assert_not_run(data, "gatk_haplotypecaller")
         self.assert_run(data, "archive_gatk_gvcf")
@@ -341,17 +363,16 @@ class LongContigModePlanTest(PlanCase):
         self.assert_not_run(data, "variant_filtration")
 
     def test_auto_and_invalid_never_schedule_twins(self):
-        for literal in ('"auto"', '"foo"', '"TRUE"', '"True"', '"0"'):
+        for i, literal in enumerate(('"auto"', '"foo"', '"TRUE"', '"True"', '"0"')):
             with self.subTest(literal=literal):
-                wf = self._custom_mode_workflow(
-                    "mode_bad_" + literal.strip('"') + ".oxoflow", literal)
+                wf = self._custom_mode_workflow(f"mode_bad_{i}.oxoflow", literal)
                 data = self.run_plan(
                     ["joint_genotyping_enabled=true", "generate_filtered_vcf=true",
                      "callable_sites_enabled=true",
                      "modules_postprocess_enabled=true"],
                     workflow=wf, samples="first:1",
                 )
-                self.assert_run(data, "resolve_long_contig_mode")
+                self._assert_validation_planned(data, invalid=True)
                 self.assert_not_run(data, "gatk_haplotypecaller")
                 self.assert_not_run(data, "gatk_haplotypecaller_long")
                 self.assert_not_run(data, "archive_gatk_gvcf")
@@ -359,22 +380,27 @@ class LongContigModePlanTest(PlanCase):
                 self.assert_not_run(data, "variant_filtration_long")
                 self._assert_gate_consistent(data, str(literal))
 
+    def test_toml_typed_invalid_modes_plan_guard_and_resolve_not_silent(self):
+        literals = ["1", "0", "2", "-1", "1.0", "[]", '["true"]', "{x=1}"]
+        for i, literal in enumerate(literals):
+            with self.subTest(literal=literal):
+                wf = self._custom_mode_workflow(f"typed_bad_{i}.oxoflow", literal)
+                data = self.run_plan(
+                    ["joint_genotyping_enabled=true", "generate_filtered_vcf=true",
+                     "callable_sites_enabled=true",
+                     "modules_postprocess_enabled=true"],
+                    workflow=wf, samples="first:1",
+                )
+                self._assert_validation_planned(data, invalid=True)
+                self.assert_not_run(data, "gatk_haplotypecaller")
+                self.assert_not_run(data, "gatk_haplotypecaller_long")
+                self.assert_not_run(data, "archive_gatk_gvcf")
+                self.assert_not_run(data, "variant_filtration")
+                self.assert_not_run(data, "variant_filtration_long")
+                self._assert_gate_consistent(data, f"typed-{literal}")
+
 
 class ExternalBamLongGuardPlanTest(PlanCase):
-    def setUp(self):
-        super().setUp()
-        bam = '''[[sample_groups]]
-name = "ext"
-samples = ["b1"]
-metadata = { input_type = "bam", bam_path = "input.bam" }'''
-        self.wf = self.custom_workflow(
-            "bam.oxoflow", 'long_contig_mode = "false"',
-            'long_contig_mode = "false"')
-
-    def _custom_mode_workflow(self, name, literal):
-        return self.custom_workflow(
-            name, 'long_contig_mode = "false"', f"long_contig_mode = {literal}")
-
     def _bam_workflow(self, name, literal):
         text = (ROOT / "main.oxoflow").read_text()
         bam = '''[[sample_groups]]
@@ -393,7 +419,8 @@ metadata = { input_type = "bam", bam_path = "input.bam" }'''
             with self.subTest(label=label):
                 wf = self._bam_workflow(f"bam_{label}.oxoflow", literal)
                 data = self.run_plan(workflow=wf, samples="first:1")
-                self.assert_skip(data, "resolve_long_contig_mode")
+                self.assert_run(data, "resolve_long_contig_mode")
+                self.assert_skip(data, "validate_long_contig_mode")
                 self.assert_run(data, "gatk_haplotypecaller_external")
                 self.assert_not_run(data, "gatk_haplotypecaller_external_long")
                 self.assert_not_run(data, "archive_gatk_gvcf_external")
@@ -405,6 +432,7 @@ metadata = { input_type = "bam", bam_path = "input.bam" }'''
                 self.write("results/reference/.short_contig.flag", "SHORT\n")
                 data = self.run_plan(workflow=wf, samples="first:1")
                 self.assert_run(data, "resolve_long_contig_mode")
+                self.assert_skip(data, "validate_long_contig_mode")
                 self.assert_run(data, "gatk_haplotypecaller_external_long")
                 self.assert_run(data, "archive_gatk_gvcf_external")
                 self.assert_not_run(data, "gatk_haplotypecaller_external")
@@ -413,6 +441,7 @@ metadata = { input_type = "bam", bam_path = "input.bam" }'''
         wf = self._bam_workflow("bam_auto.oxoflow", '"auto"')
         data = self.run_plan(workflow=wf, samples="first:1")
         self.assert_run(data, "resolve_long_contig_mode")
+        self.assert_run(data, "validate_long_contig_mode")
         self.assert_not_run(data, "gatk_haplotypecaller_external")
         self.assert_not_run(data, "gatk_haplotypecaller_external_long")
         self.assert_not_run(data, "archive_gatk_gvcf_external")
@@ -445,13 +474,25 @@ class LongModeRuntimeTest(PlanCase):
             'samples = ["s1"]',
             "metadata = { " + sample_metadata + " }",
         ]
+        guard = self._rule("validate_long_contig_mode")
+        parts += [
+            "[[rules]]",
+            'name = "validate_long_contig_mode"',
+            "input = []",
+            "output = []",
+            f"when = {json.dumps(guard['when'])}",
+            'log = "logs/validate_long_contig_mode.txt"',
+            f"shell = {json.dumps(guard['shell'])}",
+            "",
+        ]
         resolve = self._rule("resolve_long_contig_mode")
         parts += [
             "[[rules]]",
             'name = "resolve_long_contig_mode"',
-            "input = [\"results/reference/ref.fa.gz.fai\"]",
+            "input = []",
             "output = [\"results/reference/ref.contig_mode.txt\"]",
             f"when = {json.dumps(resolve['when'])}",
+            "depends_on = " + json.dumps(resolve.get("depends_on") or []),
             'log = "logs/resolve_long_contig_mode.txt"',
             f"shell = {json.dumps(resolve['shell'])}",
             "",
@@ -493,6 +534,13 @@ class LongModeRuntimeTest(PlanCase):
             with self.subTest(mode=mode):
                 for f in self.tmp.glob("out_*.txt"):
                     f.unlink()
+                for rel in ("results/reference/ref.contig_mode.txt",
+                            "results/reference/.long_contig.flag",
+                            "results/reference/.short_contig.flag",
+                            "logs/validate_long_contig_mode.txt"):
+                    p = self.tmp / rel
+                    if p.exists():
+                        p.unlink()
                 import shutil
                 if (self.tmp / ".oxo-flow").exists():
                     shutil.rmtree(self.tmp / ".oxo-flow")
@@ -506,10 +554,20 @@ class LongModeRuntimeTest(PlanCase):
                                  proc.stdout[-1200:])
                 self.assertEqual((self.tmp / "out_short.txt").exists(), not want_long,
                                  proc.stdout[-1200:])
-        for i, mode in enumerate(('"auto"', "foo")):
+                self.assertEqual(
+                    (self.tmp / "results/reference/ref.contig_mode.txt").read_text().strip(),
+                    "LONG" if want_long else "SHORT")
+        for i, mode in enumerate(('"auto"', '"foo"')):
             with self.subTest(mode=mode):
                 for f in self.tmp.glob("out_*.txt"):
                     f.unlink()
+                for rel in ("results/reference/ref.contig_mode.txt",
+                            "results/reference/.long_contig.flag",
+                            "results/reference/.short_contig.flag",
+                            "logs/validate_long_contig_mode.txt"):
+                    p = self.tmp / rel
+                    if p.exists():
+                        p.unlink()
                 import shutil
                 if (self.tmp / ".oxo-flow").exists():
                     shutil.rmtree(self.tmp / ".oxo-flow")
@@ -521,10 +579,53 @@ class LongModeRuntimeTest(PlanCase):
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse((self.tmp / "out_short.txt").exists())
                 self.assertFalse((self.tmp / "out_long.txt").exists())
-                text = proc.stdout + proc.stderr
+                self.assertFalse(
+                    (self.tmp / "results/reference/ref.contig_mode.txt").exists())
+                guard_log = self.tmp / "logs/validate_long_contig_mode.txt"
+                text = proc.stdout + proc.stderr + (
+                    guard_log.read_text() if guard_log.exists() else "")
                 self.assertIn("long_contig_mode", text)
+                self.assertIn("1627", text)
                 if mode == '"auto"':
-                    self.assertIn("1625", text)
+                    self.assertIn("auto", text)
+
+    def test_runtime_toml_typed_invalid_values_fail_fast(self):
+        rules = [
+            ("gatk_haplotypecaller", "out_short.txt", "echo short > out_short.txt"),
+            ("gatk_haplotypecaller_long", "out_long.txt", "echo long > out_long.txt"),
+        ]
+        for i, literal in enumerate(["1", "0", "2", "-1", "1.0", "[]",
+                                     '["true"]', "{x=1}"]):
+            with self.subTest(literal=literal):
+                for f in self.tmp.glob("out_*.txt"):
+                    f.unlink()
+                for path in ("results/reference/ref.contig_mode.txt",
+                             "results/reference/.long_contig.flag",
+                             "results/reference/.short_contig.flag",
+                             "logs/validate_long_contig_mode.txt"):
+                    p = self.tmp / path
+                    if p.exists():
+                        p.unlink()
+                import shutil
+                if (self.tmp / ".oxo-flow").exists():
+                    shutil.rmtree(self.tmp / ".oxo-flow")
+                wf = self._write_runtime_workflow(
+                    f"typed{i}.oxoflow", literal, rules,
+                    "chr1\t1000\t6\t61\t61\n",
+                    'input_type = "fastq", mark_duplicates = "false"')
+                proc = self._run(wf)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.tmp / "out_short.txt").exists())
+                self.assertFalse((self.tmp / "out_long.txt").exists())
+                self.assertFalse(
+                    (self.tmp / "results/reference/ref.contig_mode.txt").exists())
+                guard_log = self.tmp / "logs/validate_long_contig_mode.txt"
+                text = proc.stdout + proc.stderr + (
+                    guard_log.read_text() if guard_log.exists() else "")
+                self.assertIn("long_contig_mode", text)
+                self.assertIn("1627", text)
+                self.assertIn("TOML boolean", text)
+                self.assertIn("lists, tables", text)
 
     def test_runtime_no_wildcard_shared_output_and_stale_marker(self):
         rules = [
@@ -543,6 +644,13 @@ class LongModeRuntimeTest(PlanCase):
                     f = self.tmp / name
                     if f.exists():
                         f.unlink()
+                for rel in ("results/reference/ref.contig_mode.txt",
+                            "results/reference/.long_contig.flag",
+                            "results/reference/.short_contig.flag",
+                            "logs/validate_long_contig_mode.txt"):
+                    p = self.tmp / rel
+                    if p.exists():
+                        p.unlink()
                 import shutil
                 if (self.tmp / ".oxo-flow").exists():
                     shutil.rmtree(self.tmp / ".oxo-flow")
@@ -557,6 +665,8 @@ class LongModeRuntimeTest(PlanCase):
                 self.assertEqual((self.tmp / "calls.txt").read_text().strip(), want,
                                  proc.stdout[-1200:])
                 self.assertEqual((self.tmp / "shared_out.txt").read_text().strip(), want)
+                self.assertFalse(
+                    (self.tmp / "results/reference/.short_contig.flag").exists())
 
     def test_runtime_external_bam_exclusivity(self):
         rules = [

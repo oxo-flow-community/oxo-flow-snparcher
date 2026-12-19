@@ -210,47 +210,78 @@ class EnvPinAuditTest(unittest.TestCase):
     def test_long_contig_gates_are_plan_time_static(self):
         """Cluster execution evaluates when gates once before jobs run, so
         long/short twins must be selected purely from static config — never
-        runtime marker files — and auto must fail fast in resolve."""
+        runtime markers — and every expected twin must carry its gate.
+        Unsupported TOML types (numbers/lists/tables) and auto are caught by
+        the unconditional plan-time guard rule."""
         workflow = tomllib.loads(MAIN.read_text())
+        rules = {r["name"]: r for r in workflow["rules"]}
         problems = []
         default = workflow["config"].get("long_contig_mode")
         if default not in (False, "false"):
             problems.append(f"default long_contig_mode must be false, got {default!r}")
-        short_gated, long_gated = [], []
+        expected_long = {
+            n for n in rules
+            if n.endswith("_long") or n.startswith("archive_") or n.startswith("compress_")
+        }
+        expected_short = {
+            n for n, r in rules.items()
+            if any(o.endswith(".gz.tbi") for o in r.get("output", []))
+        }
+        expected_short |= {
+            n[:-5] for n in expected_long if n.endswith("_long") and n[:-5] in rules
+        }
+        self.assertGreaterEqual(len(expected_long), 30)
+        self.assertGreaterEqual(len(expected_short), 20)
+        self.assertIn("postprocess_drop_indel_snps_long", expected_long)
+        canonical_guard = (
+            "!(config.long_contig_mode == true) && "
+            "!(config.long_contig_mode == 'true') && "
+            "!(config.long_contig_mode == false) && "
+            "!(config.long_contig_mode == 'false')")
         for rule in workflow["rules"]:
+            name = rule["name"]
             when = rule.get("when", "")
+            shell = rule.get("shell", "")
             if "file_exists(" in when:
-                problems.append(f"{rule['name']}: file_exists in when is not plan-time safe")
+                problems.append(f"{name}: file_exists in when is not plan-time safe")
             if "contig.flag" in when:
-                problems.append(f"{rule['name']}: marker flag gate is not plan-time safe")
-            if "config.long_contig_mode" not in when:
+                problems.append(f"{name}: marker flag gate is not plan-time safe")
+            if name == "validate_long_contig_mode":
+                if when != canonical_guard:
+                    problems.append(f"guard when changed: {when!r}")
+                for needle in ("exit 1", "1627", "TOML boolean", "lists, tables",
+                               "long_contig_mode=false", "long_contig_mode=true",
+                               "auto"):
+                    if needle not in shell:
+                        problems.append(f"guard shell missing {needle!r}")
                 continue
-            if rule["name"] == "resolve_long_contig_mode":
-                if when != "config.long_contig_mode != false":
-                    problems.append(f"resolve when changed: {when!r}")
+            if name == "resolve_long_contig_mode":
+                if when != "true":
+                    problems.append(f"resolve must be unconditional (when='true'), got {when!r}")
+                if "validate_long_contig_mode" not in (rule.get("depends_on") or []):
+                    problems.append("resolve must depend on validate_long_contig_mode")
+                if rule.get("input") not in ([], None):
+                    problems.append(f"resolve should not require inputs: {rule.get('input')!r}")
+                for needle in ("1627", "mode=explicit-true", "mode=explicit-false",
+                               'echo "LONG"', 'echo "SHORT"', "exit 1"):
+                    if needle not in shell:
+                        problems.append(f"resolve shell missing {needle!r}")
                 continue
-            has_false = "config.long_contig_mode == false" in when
-            has_true = "config.long_contig_mode == true" in when
-            if has_false == has_true:
-                problems.append(
-                    f"{rule['name']}: when must contain exactly one static mode gate: {when!r}")
+            has_mode = "config.long_contig_mode" in when
+            if name in expected_long:
+                if "config.long_contig_mode == true" not in when:
+                    problems.append(f"{name}: missing static long-mode gate: {when!r}")
+                if "config.long_contig_mode == false" in when:
+                    problems.append(f"{name}: long rule also has short gate: {when!r}")
+            elif name in expected_short:
+                if "config.long_contig_mode == false" not in when:
+                    problems.append(f"{name}: missing static short-mode gate: {when!r}")
+                if "config.long_contig_mode == true" in when:
+                    problems.append(f"{name}: short rule also has long gate: {when!r}")
+            elif has_mode:
+                problems.append(f"{name}: unexpected long_contig_mode reference in when")
             if "config.long_contig_mode != false" in when or "!= 'auto'" in when:
-                problems.append(f"{rule['name']}: legacy runtime mode expression: {when!r}")
-            if has_false:
-                short_gated.append(rule["name"])
-            elif has_true:
-                long_gated.append(rule["name"])
-        self.assertTrue(short_gated and long_gated)
-        gates = {name: "short" for name in short_gated}
-        gates.update({name: "long" for name in long_gated})
-        for name, kind in gates.items():
-            if name.endswith("_long"):
-                base = name[:-5]
-                if base in gates and gates[base] != "short":
-                    problems.append(f"twin pair {base}/{name} has wrong gates")
-        resolve = next(r for r in workflow["rules"] if r["name"] == "resolve_long_contig_mode")
-        if "1625" not in resolve.get("shell", "") or "not supported" not in resolve.get("shell", ""):
-            problems.append("resolve_long_contig_mode must fail fast on auto (issue #1625)")
+                problems.append(f"{name}: legacy runtime mode expression: {when!r}")
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_all_rendered_shells_parse(self):

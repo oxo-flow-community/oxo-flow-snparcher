@@ -22,7 +22,7 @@
 #                               or true (CSI for references with any contig
 #                               > 536,870,911 bp); 'auto' fails fast because
 #                               engine 0.36.1 evaluates cluster when gates at
-#                               plan time (engine issue #1625). Long mode emits
+#                               plan time (engine issue #1627). Long mode emits
 #                               .csi and keeps GATK consumers on plain .vcf +
 #                               .idx.
 #   callable_sites_enabled=true mosdepth/clam coverage + genmap mappability
@@ -77,15 +77,16 @@ intervals_db_max_intervals_per_shard = 200
 # Maximum number of contigs per split-db shard.
 intervals_db_max_contigs_per_shard = 200
 # Long-contig (CSI) indexing mode: false (default) selects short-contig/TBI
-# twins; true selects long-contig/CSI twins. Values may be TOML booleans or
-# the strings "true"/"false". "auto" and any other value fail fast in
-# resolve_long_contig_mode: engine 0.36.1 evaluates `when` gates once at
-# cluster plan time before runtime state exists (engine issue #1625), so an
-# auto runtime selection would schedule both twins and race their outputs.
-# Set true for any reference with a contig > 2**29 - 1 = 536,870,911 bp
-# (upstream common.smk TBI_MAX_CONTIG_LENGTH), false otherwise. Long mode
-# emits .csi indexes and keeps GATK consumers on plain VCFs (.idx); short
-# mode produces .tbi and is byte-identical to a run without this key.
+# twins; true selects long-contig/CSI twins. Values must be TOML booleans or
+# the strings "true"/"false". "auto" and any other value — including TOML
+# numbers, arrays and tables — fail fast in validate_long_contig_mode before
+# execution: engine 0.36.1 evaluates `when` gates once at cluster plan time
+# before runtime state exists (engine issue #1627; related plan-time wildcard
+# drop #1625), so an auto runtime selection would schedule both twins and race
+# their outputs. Set true for any reference with a contig > 2**29 - 1 =
+# 536,870,911 bp (upstream common.smk TBI_MAX_CONTIG_LENGTH), false otherwise.
+# Long mode emits .csi indexes and keeps GATK consumers on plain VCFs (.idx);
+# short mode produces .tbi and is byte-identical to a run without this key.
 long_contig_mode = "false"
 # bcftools mpileup minimum mapping quality (-q).
 bcftools_min_mapq = 20
@@ -302,11 +303,30 @@ done
 conda = "envs/reference.yaml"
 
 [[rules]]
+name = "validate_long_contig_mode"
+description = "Reject unsupported/non-boolean/non-string long_contig_mode values (auto, TOML numbers/lists/tables, other) before execution"
+input = []
+output = []
+when = "!(config.long_contig_mode == true) && !(config.long_contig_mode == 'true') && !(config.long_contig_mode == false) && !(config.long_contig_mode == 'false')"
+log = "logs/validate_long_contig_mode.txt"
+shell = """
+set -euo pipefail
+mkdir -p "$(dirname "{log}")"
+: > "{log}"
+echo "ERROR: config.long_contig_mode must be a TOML boolean (true/false) or the string 'true'/'false'; 'auto', numbers, lists, tables and other values are not supported (engine issue #1627: engine 0.36.1 evaluates cluster when gates once at plan time before any job runs, so runtime auto-selection is unsafe). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2
+exit 1
+"""
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
+
+[[rules]]
 name = "resolve_long_contig_mode"
-description = "Validate the explicit long-contig (CSI) vs short-contig (TBI) mode; auto fails fast (engine issue #1625)"
-input = ["results/reference/{config.reference_name}.fa.gz.fai"]
+description = "Emit explicit long/short mode (depends on validate_long_contig_mode for full config-type validation)"
+input = []
 output = ["results/reference/{config.reference_name}.contig_mode.txt"]
-when = "config.long_contig_mode != false"
+when = "true"
+depends_on = ["validate_long_contig_mode"]
 log = "logs/resolve_long_contig_mode.txt"
 shell = """
 set -euo pipefail
@@ -320,15 +340,15 @@ case "$MODE" in
         echo "LONG" > "{output[0]}"
         ;;
     false)
-        echo "ERROR: resolve_long_contig_mode invoked with long_contig_mode=false; the when gate should have skipped this rule" | tee -a "{log}" >&2
-        exit 1
+        echo "mode=explicit-false" >> "{log}"
+        echo "SHORT" > "{output[0]}"
         ;;
     auto)
-        echo "ERROR: config.long_contig_mode='auto' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1625). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2
+        echo "ERROR: config.long_contig_mode='auto' is not supported: engine 0.36.1 evaluates when gates once at cluster plan time before a runtime marker can be written (engine issue #1627). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2
         exit 1
         ;;
     *)
-        echo "ERROR: config.long_contig_mode must be true or false (got '$MODE'); 'auto' is rejected because engine 0.36.1 evaluates when gates at cluster plan time (issue #1625)" | tee -a "{log}" >&2
+        echo "ERROR: config.long_contig_mode must be true or false (got '$MODE'); 'auto' and non-boolean/non-string values are rejected because engine 0.36.1 evaluates when gates at cluster plan time (issue #1627). Set long_contig_mode=false for references whose contigs are all <= 536870911 bp, or long_contig_mode=true for references with any contig > 536870911 bp." | tee -a "{log}" >&2
         exit 1
         ;;
 esac

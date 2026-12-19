@@ -135,30 +135,36 @@ class ResolveLongContigModeTest(RuleCase):
 
     def run_resolve(self, mode, fai_text="chr1\t1000\t6\t60\t61\n",
                     extra_env=None):
-        files = {}
-        if fai_text is not None:
-            files[self.FAI] = fai_text
+        files = {self.FAI: fai_text} if fai_text is not None else {}
         return self.run_rule(
             "resolve_long_contig_mode",
             config={"long_contig_mode": mode}, files=files, extra_env=extra_env,
         )
 
-    def test_true_writes_long_mode_without_marker_files(self):
-        out = self.work / "results/reference/my_organism.contig_mode.txt"
-        out.parent.mkdir(parents=True, exist_ok=True)
-        out.write_text("STALE")
-        proc, outs, log, _shell, _env = self.run_resolve("true")
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertEqual((self.work / outs[0]).read_text().strip(), "LONG")
-        self.assertIn("mode=explicit-true", (self.work / log).read_text())
-        self.assertFalse((self.work / "results/reference/.long_contig.flag").exists())
-        self.assertFalse((self.work / "results/reference/.short_contig.flag").exists())
+    def test_true_and_false_write_long_and_short_and_clear_legacy_flags(self):
+        ref = self.work / "results/reference"
+        for mode, expected, logmsg in (
+            ("true", "LONG", "mode=explicit-true"),
+            ("false", "SHORT", "mode=explicit-false"),
+        ):
+            with self.subTest(mode=mode):
+                ref.mkdir(parents=True, exist_ok=True)
+                long_flag = ref / ".long_contig.flag"
+                short_flag = ref / ".short_contig.flag"
+                long_flag.write_text("stale")
+                short_flag.write_text("stale")
+                out = ref / "my_organism.contig_mode.txt"
+                out.write_text("STALE")
+                proc, outs, log, _shell, _env = self.run_resolve(mode)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual((self.work / outs[0]).read_text().strip(), expected)
+                self.assertIn(logmsg, (self.work / log).read_text())
+                self.assertFalse(long_flag.exists())
+                self.assertFalse(short_flag.exists())
 
-    def test_auto_fails_fast_with_explicit_guidance_and_clears_stale(self):
-        for fai in ("chr1\t1000\t6\t60\t61\n",
-                    "chr1\t536870912\t6\t60\t61\n",
-                    "chr1\tabc\n", None):
-            with self.subTest(fai=fai):
+    def test_auto_and_invalid_fail_fast_with_explicit_guidance(self):
+        for mode in ("auto", "foo", "TRUE", "True", "0", ""):
+            with self.subTest(mode=mode):
                 ref = self.work / "results/reference"
                 ref.mkdir(parents=True, exist_ok=True)
                 long_flag = ref / ".long_contig.flag"
@@ -167,35 +173,30 @@ class ResolveLongContigModeTest(RuleCase):
                 short_flag.write_text("stale")
                 out = ref / "my_organism.contig_mode.txt"
                 out.write_text("STALE")
-                proc, outs, log, _shell, _env = self.run_resolve("auto", fai_text=fai)
-                self.assertNotEqual(proc.returncode, 0)
-                self.assertFalse((self.work / outs[0]).exists())
-                text = proc.stderr + (self.work / log).read_text()
-                self.assertIn("auto", text)
-                self.assertIn("1625", text)
-                self.assertIn("long_contig_mode=false", text)
-                self.assertIn("long_contig_mode=true", text)
-                self.assertFalse(long_flag.exists())
-                self.assertFalse(short_flag.exists())
-
-    def test_false_and_invalid_values_fail_fast_and_clear_stale(self):
-        for mode in ("false", "foo", "TRUE", "True", "0", ""):
-            with self.subTest(mode=mode):
-                ref = self.work / "results/reference"
-                ref.mkdir(parents=True, exist_ok=True)
-                flag = ref / ".long_contig.flag"
-                short_flag = ref / ".short_contig.flag"
-                flag.write_text("stale")
-                short_flag.write_text("stale")
-                out = ref / "my_organism.contig_mode.txt"
-                out.write_text("STALE")
                 proc, outs, log, _shell, _env = self.run_resolve(mode)
                 self.assertNotEqual(proc.returncode, 0)
                 text = proc.stderr + (self.work / log).read_text()
                 self.assertIn("long_contig_mode", text)
-                self.assertFalse(flag.exists())
-                self.assertFalse(short_flag.exists())
+                self.assertIn("1627", text)
+                self.assertIn("long_contig_mode=false", text)
+                self.assertIn("long_contig_mode=true", text)
                 self.assertFalse(out.exists())
+                self.assertFalse(long_flag.exists())
+                self.assertFalse(short_flag.exists())
+
+
+class ValidateLongContigModeTest(RuleCase):
+    def test_guard_fails_with_explicit_config_type_message(self):
+        proc, _outs, log, _shell, _env = self.run_rule("validate_long_contig_mode")
+        self.assertNotEqual(proc.returncode, 0)
+        text = proc.stderr + (self.work / log).read_text()
+        self.assertIn("long_contig_mode", text)
+        self.assertIn("auto", text)
+        self.assertIn("1627", text)
+        self.assertIn("TOML boolean", text)
+        self.assertIn("lists, tables", text)
+        self.assertIn("long_contig_mode=false", text)
+        self.assertIn("long_contig_mode=true", text)
 
 
 class BwaMemTest(RuleCase):
