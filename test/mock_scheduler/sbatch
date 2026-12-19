@@ -1,0 +1,85 @@
+#!/bin/bash
+# Vendored from oxo-flow v0.36.1 tests/fixtures/mock-scheduler (Apache-2.0)
+# Mock SLURM sbatch — executes the submitted script in the background and
+# records state under $MOCK_SCHEDULER_DIR/jobs/<id>.
+# CI harness for scheduler integration tests without a cluster (issue #74
+# comment 3 / issue #78). Supports the driver's `sbatch --parsable <script>`.
+set -eu
+dir="${MOCK_SCHEDULER_DIR:?MOCK_SCHEDULER_DIR not set}"
+mkdir -p "$dir/jobs"
+parsable=0
+script=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --parsable) parsable=1; shift;;
+    *) script="$1"; shift;;
+  esac
+done
+id=$(find "$dir/jobs" -mindepth 1 -maxdepth 1 -type d 2>/dev/null | wc -l | tr -d ' ')
+id=$((id + 1))
+mkdir -p "$dir/jobs/$id"
+echo "PENDING" > "$dir/jobs/$id/state"
+cp "$script" "$dir/jobs/$id/job.sh"
+# Array support (issue #74 phase 3): a script carrying
+# `#SBATCH --array=1-N` (or #PBS -J / #$ -t) fans out into element dirs
+# `<id>_<i>`; each element runs the script with its task-index variable.
+array=$(sed -n 's/^#SBATCH --array=1-\([0-9][0-9]*\)$/\1/p' "$script" 2>/dev/null)
+array="${array:-$(sed -n 's/^#PBS -J 1-\([0-9][0-9]*\)$/\1/p' "$script" 2>/dev/null)}"
+array="${array:-$(sed -n 's/^#$ -t 1-\([0-9][0-9]*\)$/\1/p' "$script" 2>/dev/null)}"
+if [ -n "$array" ]; then
+  rm -rf "$dir/jobs/$id"
+  for i in $(seq 1 "$array"); do
+    mkdir -p "$dir/jobs/${id}_${i}"
+    echo "PENDING" > "$dir/jobs/${id}_${i}/state"
+    cp "$script" "$dir/jobs/${id}_${i}/job.sh"
+    (
+      set +e
+      echo "RUNNING" > "$dir/jobs/${id}_${i}/state"
+      echo $$ > "$dir/jobs/${id}_${i}/pid"
+      SLURM_ARRAY_TASK_ID=$i SGE_TASK_ID=$i PBS_ARRAY_INDEX=$i LSB_JOBINDEX=$i         bash "$script" > "$dir/jobs/${id}_${i}/stdout.log" 2> "$dir/jobs/${id}_${i}/stderr.log"
+      code=$?
+      # A cancel issued while the job runs is authoritative (scancel writes
+      # CANCELLED): a late process exit must not overwrite it, or a driver
+      # polling after the cancel would read COMPLETED and skip the cancel
+      # decision. `kill` in scancel is best-effort (and here targets a
+      # reaped wrapper pid), so this guard is what makes cancellation
+      # observable.
+      if [ "$(cat "$dir/jobs/${id}_${i}/state" 2>/dev/null)" != "CANCELLED" ]; then
+        if [ "$code" -eq 0 ]; then echo "COMPLETED" > "$dir/jobs/${id}_${i}/state"; else echo "FAILED" > "$dir/jobs/${id}_${i}/state"; fi
+      fi
+      echo "$code" > "$dir/jobs/${id}_${i}/exit_code"
+    ) >/dev/null 2>&1 &
+  done
+  if [ "$parsable" -eq 1 ]; then
+    echo "$id"
+  else
+    echo "Submitted batch job $id" >&2
+    echo "$id"
+  fi
+  exit 0
+fi
+# The subshell redirects ALL its fds: without this it inherits sbatch's
+# stdout pipe, keeping it open until the job finishes — a caller waiting on
+# sbatch's output would block for the job duration. Real sbatch returns
+# immediately; so must the mock.
+(
+  # `set +e`: the parent script runs with `-e`, but a failing job must still
+  # reach the state write below — otherwise FAILED is never recorded and
+  # drivers poll RUNNING forever.
+  set +e
+  echo "RUNNING" > "$dir/jobs/$id/state"
+  echo $$ > "$dir/jobs/$id/pid"
+  bash "$script" > "$dir/jobs/$id/stdout.log" 2> "$dir/jobs/$id/stderr.log"
+  code=$?
+  # See the array branch above: a CANCELLED verdict is final.
+  if [ "$(cat "$dir/jobs/$id/state" 2>/dev/null)" != "CANCELLED" ]; then
+    if [ "$code" -eq 0 ]; then echo "COMPLETED" > "$dir/jobs/$id/state"; else echo "FAILED" > "$dir/jobs/$id/state"; fi
+  fi
+  echo "$code" > "$dir/jobs/$id/exit_code"
+) >/dev/null 2>&1 &
+if [ "$parsable" -eq 1 ]; then
+  echo "$id"
+else
+  echo "Submitted batch job $id" >&2
+  echo "$id"
+fi

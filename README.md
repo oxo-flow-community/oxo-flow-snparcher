@@ -35,11 +35,13 @@ Requires oxo-flow >= 0.12.0. Use >= 0.29.0 for fastp/genmap
 temporary-output parity: older engines do not honor wildcard
 `protected_output` patterns in the sweep, so they delete fastp's JSON
 (deviation 15). GenomicsDB archives remain gated by the short/long twins on
-every engine (deviation 18). Prebuilt release binary (recommended):
+every engine (deviation 18). CI and the verification runs in this repository
+use the pinned release asset oxo-flow v0.36.1 (checksum-verified; see CI):
 
 ```bash
 curl -fL -o oxo-flow.tar.gz \
-  https://github.com/Traitome/oxo-flow/releases/latest/download/oxo-flow-latest-x86_64-unknown-linux-gnu.tar.gz
+  https://github.com/Traitome/oxo-flow/releases/download/v0.36.1/oxo-flow-v0.36.1-x86_64-unknown-linux-gnu.tar.gz
+echo "bd5bd067a211aea105c5c8ddb33ab4e17fa243f7a1b9669b13aed504775b158f  oxo-flow.tar.gz" | sha256sum -c -
 tar xzf oxo-flow.tar.gz
 sudo mv oxo-flow /usr/local/bin/
 ```
@@ -65,13 +67,25 @@ cd oxo-flow-snparcher
   (`prepare_reference` + `index_reference`), so no pre-built indices are
   required. Reads go in `raw/<sample>_1.fastq.gz` / `raw/<sample>_2.fastq.gz`
   for every sample listed in the `[[sample_groups]]` of `main.oxoflow`.
+- **Long-contig references**: `long_contig_mode` defaults to `false`
+  (short-contig/TBI; all contigs ≤ 536,870,911 bp). Set
+  `long_contig_mode=true` (e.g. `--arg long_contig_mode=true` or a host
+  profile) for any reference with a contig longer than the TBI 512 Mb limit.
+  `auto` fails fast: engine 0.36.1 evaluates cluster `when` gates once at plan
+  time before runtime state exists (engine issue #1627; related plan-time wildcard drop #1625; deviation 13).
 - **Compute**: up to 8 CPUs and 8 GB per rule — `bwa_mem` uses 8 threads,
   `fastp` 4, and `gatk_haplotypecaller` a 7 GB Java heap (1 thread).
-- **Tools**: delivered as conda environments with pinned versions
-  (`envs/*.yaml`, conda-forge + bioconda: fastp 1.3.6, bwa 0.7.19, samtools
-  1.24, gatk4 4.6.2.0, sambamba 1.0.1, sra-tools 3.2.1, mosdepth 0.3.3,
-  clam, genmap, glnexus, vcftools 0.1.16, plink2/plink, admixture, R with
-  tidyverse/plotly/flexdashboard), so conda or mamba must be installed at
+- **Tools**: delivered as conda environments with exact pinned direct
+  dependencies (`envs/*.yaml`, conda-forge + bioconda: fastp 1.3.6, bwa
+  0.7.19, samtools 1.24, gatk4 4.6.2.0, sambamba 1.0.1, sra-tools 3.2.1,
+  mosdepth 0.3.3, bcftools 1.23.1, vcftools 0.1.16, bedtools 2.31.1, clam
+  1.1.4, genmap 1.3.0, glnexus 1.4.1, htslib 1.25, plink2 2.0.0b1.post4,
+  plink 1.90, admixture 1.3.0, python 3.12.16 (gatk env also pins python
+  3.10.22 for the interval-list helper), pandas 2.3.3, numpy 2.5.5, zarr
+  3.4.2, R 4.5.3 with tidyverse/plotly/flexdashboard; plus minimal
+  `envs/python.yaml`, `envs/coreutils.yaml`, and explicit Python pins in
+  `qc_subsample`/`qc_vcftools`/`gatk` for script/helper calls), so conda or
+  mamba must be installed at
   runtime; oxo-flow creates the environments on first run. The DeepVariant
   branch uses `envs/deepvariant.yaml`: DeepVariant 1.10.0 prebuilt release
   binaries and models are fetched at environment-build time from Google's
@@ -174,14 +188,19 @@ is unaffected. The `when` gates are the two-part form
 {meta.mark_duplicates} != 'true'` (no-markdup) — each reduces exactly to
 today's `config.mark_duplicates` truthiness when the column is absent.
 This uses the engine's `metadata_file` + `{meta.*}` `when`-baking (engine
-PR #234, post-v0.16.0); the CI builds the engine from source accordingly.
+PR #234, post-v0.16.0); CI installs the pinned v0.36.1 release asset.
 
 ### Branch toggles
 
 Every upstream branch is gated by a config key, all defaulting to the same
-values as upstream's default config — with the port's documented deviation
+values as upstream's default config — with the port's documented deviations
 that `mark_duplicates` and `joint_genotyping` default OFF so the default plan
-runs the same 12 rules the port has always run (upstream defaults: both ON).
+runs the same 12 upstream rules the port has always run plus the internal mode
+validation/resolve step (upstream defaults: both ON), and that
+`long_contig_mode` defaults to `false` with `auto`/non-boolean values rejected
+(deviation 13; upstream resolves the mode while building the DAG from the
+`.fai`, whereas the port requires an explicit mode because engine 0.36.1
+cluster execution evaluates `when` once at plan time, issue #1627).
 
 | config key | default | activates |
 |---|---|---|
@@ -193,6 +212,7 @@ runs the same 12 rules the port has always run (upstream defaults: both ON).
 | `modules_postprocess_enabled` | `false` | postprocess module (upstream default `false`; requires callable sites + joint genotyping) |
 | `modules_qc_enabled` | `false` | qc module (upstream default `false`; requires joint genotyping — consumes the joint VCF) |
 | `intervals_enabled` | `false` | interval scatter: `picard_intervals` → per-interval `gatk_haplotypecaller_interval*` → `concat_interval_gvcfs` (gVCF mode) and `create_db_intervals` → `gatk_genomics_db_import_interval` → `gatk_genotype_gvcfs_interval` → `concat_interval_vcfs` (joint mode). Runtime fan-out via engine `output_pattern`; requires engine ≥ 0.17 (upstream default `true` — see deviations) |
+| `long_contig_mode` | `"false"` | static plan-time indexing mode: `false` selects short-contig/TBI twins; `true` selects long-contig/CSI twins and archive (use `true` for any reference with a contig > 2**29 - 1 = 536,870,911 bp). `"auto"` and non-boolean/non-string TOML values fail fast in `validate_long_contig_mode`: engine 0.36.1 evaluates cluster `when` gates once at plan time (issue #1627, deviation 13) |
 | `intervals_scatter_count` | `50` | `--scatter-count` of both SplitIntervals calls (upstream `num_gvcf_intervals`) |
 | `intervals_db_scatter_factor` | `0.15` | DB shard count = `db_scatter_factor × samples × num_gvcf_intervals` (upstream `db_scatter_factor`) |
 | `intervals_min_nmer` | `500` | picard `ScatterIntervalsByNs MIN_NMER` (upstream `min_nmer`) |
@@ -315,8 +335,9 @@ Delta from the `v2.2 @ e0e7a947` baseline (`compare v2.2...v2.3.0`, 7 commits), 
 | Sentieon / Parabricks deltas (`sentieon.smk`, `parabricks.smk` touched by 2.3.0) | declined | commercial families stay `not_applicable` (see Excluded and `metadata.excluded`) |
 | Packaging/docs surfaces (`pixi.lock`, `pyproject.toml`, `run-*.sh`, `tests/*`, `website/*`) | not-applicable | upstream packaging/CI/docs; the port's equivalents are `envs/*.yaml`, `test/run.sh` and this README |
 
-108 rules ported from upstream v2.3.1 (up from 89 at v2.2; v2.3.1 changes no
-rule set), covering every branch that
+108 upstream rules ported from v2.3.1 (up from 89 at v2.2; v2.3.1 changes no
+rule set) plus the internal `validate_long_contig_mode` config guard (109 rules
+total), covering every branch that
 can be expressed in oxo-flow's DAG. Commands are ported verbatim
 (same flags, same output paths); upstream's snakemake `{{...}}` shell escaping
 is unwrapped to literal braces, and snakemake `{params.*}`/`{resources.*}`
@@ -335,7 +356,7 @@ plan unchanged.
 | `index_reference` | `index_reference` | samtools 1.24, bwa 0.7.19 | identical command (faidx + dict + bwa index) |
 | `fastp` | `fastp` / `fastp_srr` | fastp 1.3.6 | identical flags; `{sample}/{sample}/u1` fan-out for single-row sheets with empty `library_id`; SRA-downloaded reads via `fastp_srr` |
 | `download_sra` | `download_sra` | sra-tools 3.2.1, ffq, curl, pigz | identical prefetch→fasterq-dump→pigz flow with ffq/ENA fallback; fasterq-dump `--tmpdir` dropped (oxo-flow has no per-rule tmpdir) |
-| `bwa_mem` | `bwa_mem` | bwa 0.7.19, samtools 1.24 | identical command incl. read group `ID:{sample}.u1 SM:{sample} LB:{sample} PL:ILLUMINA`; raw BAM is temp like upstream |
+| `bwa_mem` | `bwa_mem` | bwa 0.7.19, samtools 1.24 | identical command incl. read group `ID:{sample}.{library} SM:{sample} LB:{library} PL:ILLUMINA` (`LB` is the upstream library id; matches multi-library fan-out); raw BAM is temp like upstream |
 | `merge_library_bams` | `merge_library_bams` | samtools 1.24 | per-library merge, single input unit in the default path |
 | `merge_library_level_bams` | `merge_library_level_bams` | samtools 1.24 | no-markdup path (`results/bams/merged/{sample}.bam`) |
 | `markdup_library` / `merge_dedup_libraries` | `markdup_library` / `merge_dedup_libraries` | sambamba 1.0.1, samtools 1.24 | identical commands; gated on `mark_duplicates` (default `false`; upstream default `true` — see deviations below; per-sample override via the `metadata_file` `mark_duplicates` column) |
@@ -360,7 +381,7 @@ plan unchanged.
 | `joint_genotype_gvcfs` | `joint_genotype_gvcfs` | gatk4 | identical (tar-extract → `gendb://` GenotypeGVCFs → `results/vcfs/raw.vcf.gz`); temp raw VCF like upstream |
 | `glnexus_joint` | `glnexus_joint` | glnexus, bcftools 1.23 | identical DeepVariant-config GLnexus join; `mem_gbytes` = `mem_mb_reduced/1024` rounded to 8, computed from the default profile (see deviations) |
 | `variant_filtration` | `variant_filtration` | gatk4, bcftools | identical RPRS/FS_SOR/MQ/QUAL hard filters, `--invalidate-previous-filters true`, then `bcftools index -f -t` |
-| long-contig (CSI) indexing — `_resolve_long_contig_mode` (common.smk) + `compress_interval_raw_vcf` (interval mode) + postprocess module `regions_to_index` | `resolve_long_contig_mode` + `*_long` twins (`gatk_haplotypecaller_interval_long`/`_markdup_long`/`_external_long`, `concat_interval_gvcfs_long`, `create_db_mapfile_long`, `gatk_genomics_db_import_interval_long`, `gatk_genotype_gvcfs_interval_long`, `concat_interval_vcfs_long`, `variant_filtration_long`, `postprocess_basic_filter_long`, `postprocess_strict_filter_long`, `postprocess_subset_indels_long`, `postprocess_subset_snps_long`, `postprocess_drop_indel_snps_long`) | bcftools 1.24, gatk4 4.6.2.0 | config `long_contig_mode` ("auto"/true/false) mirrors upstream `TBI_MAX_CONTIG_LENGTH = 2**29 - 1` auto-detection from the `.fai`; long mode emits `.csi` (`bcftools index -c`) and keeps GATK consumers on plain `.vcf` + `.idx`; the postprocess module follows the same twin pattern (`.csi` produced and consumed end-to-end); short mode is byte-identical to a run without the key (see deviations 3, 10, 13, 14) |
+| long-contig (CSI) indexing — `_resolve_long_contig_mode` (common.smk) + `compress_interval_raw_vcf` (interval mode) + postprocess module `regions_to_index` | `validate_long_contig_mode` + `resolve_long_contig_mode` + `*_long` twins (`gatk_haplotypecaller_interval_long`/`_markdup_long`/`_external_long`, `concat_interval_gvcfs_long`, `create_db_mapfile_long`, `gatk_genomics_db_import_interval_long`, `gatk_genotype_gvcfs_interval_long`, `concat_interval_vcfs_long`, `variant_filtration_long`, `postprocess_basic_filter_long`, `postprocess_strict_filter_long`, `postprocess_subset_indels_long`, `postprocess_subset_snps_long`, `postprocess_drop_indel_snps_long`) | bcftools 1.24, gatk4 4.6.2.0 | config `long_contig_mode` is an explicit static selector: `false` (default) short-contig/TBI; `true` long-contig/CSI for references with any contig > `TBI_MAX_CONTIG_LENGTH = 2**29 - 1` (536,870,911 bp); `"auto"` and non-boolean/non-string TOML values fail fast in `validate_long_contig_mode` because engine 0.36.1 evaluates cluster `when` gates once at plan time (issue #1627; related #1625). Long mode emits `.csi` (`bcftools index -c`) and keeps GATK consumers on plain `.vcf` + `.idx`; the postprocess module follows the same twin pattern (`.csi` produced and consumed end-to-end); short mode is byte-identical to a run without the key (see deviations 3, 10, 13, 14) |
 | `collect_fastp_stats` | `collect_fastp_stats` | python (script) | identical logic, ported as `scripts/collect_fastp_stats.py` |
 | `bam_stats` | `bam_stats` / `_markdup` / `_external` | samtools 1.24 | identical (coverage + flagstat -O tsv); outputs temp like upstream |
 | `parse_bam_stats` | `parse_bam_stats` | python (script) | identical logic, ported as `scripts/parse_bam_stats.py` |
@@ -401,41 +422,121 @@ plan unchanged.
 10. **No standalone `compress_interval_raw_vcf` step**: upstream re-compresses the per-shard raw VCFs before concatenation; the port's `concat_interval_vcfs` consumes the per-shard VCFs directly (`bcftools concat -D -a` is format-agnostic) and `bcftools sort` normalizes coordinate order. The long-contig (CSI) side of that step IS ported (`concat_interval_vcfs_long` emits `raw.vcf.gz` + `.csi`; `archive_gatk_gvcf` is folded into `concat_interval_gvcfs_long`, which writes the GATK-consumable plain `.vcf` + `.idx` that upstream stages in `results/gvcfs/work/` and never emits a separate durable gz+csi archive — nothing consumes one in the port's interval chain).
 11. **`bcftools_call` resolves the per-sample final BAM in the shell** (upstream's `get_final_bam` markdup → merged → external priority) from `{config.samples_list}`, instead of a static input per branch; the declared `results/bams/{merged,markdup,input}/*.bam` glob inputs still order the calls behind every BAM-producing branch via DAG edges. A sample with no final BAM (e.g. gvcf-only cohorts) contributes nothing and the call proceeds with the remaining samples; an empty BAM list exits 0 with a log note (upstream's shell has the same degenerate-cohort behavior).
 12. **The interval and bcftools branches need an engine with `output_pattern`** (oxo-flow ≥ 0.17). On older engines the key is ignored and the fresh wildcards (`{interval}`, `{db_interval}`, `{region}`) stay unbound, so `validate`/`lint`/`dry-run` still pass (when-gates keep both branches off by default) but those branches must not be enabled there.
-13. **Long-contig mode gates on a side-effect flag file**: `resolve_long_contig_mode` writes a fixed-path flag (`results/reference/.long_contig.flag`) and every `*_long` rule is gated on it (`depends_on = ["resolve_long_contig_mode"]`); the short rules carry the negated gate. Engine gotcha: a `when` containing `wildcard.` is evaluated at PLAN time for DAG morphing, when the flag does not exist yet — a plan-level long rule would be dropped from the plan entirely. Plan-level long rules therefore avoid `wildcard.` in `when`: `concat_interval_gvcfs_long` gates on `{meta.input_type} != 'gvcf'` (baked per instance at expansion time, no `wildcard.` reference), so its `file_exists(...)` gate is evaluated at execution time. Rules instantiated at run time via `output_pattern` (per-interval HC long, db import long, genotype long) are unaffected. The `when` evaluator does not expand `{config.x}` inside `file_exists()`, hence the fixed flag path. Changing the reference or `long_contig_mode` between runs requires a fresh run directory (standard checkpoint semantics).
+13. **Long-contig mode is selected statically at plan time; engine `auto` and malformed TOML types are rejected**: engine 0.36.1's local executor re-evaluates `when` at dispatch, but the cluster path evaluates `when` once in `plan_submissions` before any job runs and never re-checks at dispatch (engine issue #1627; related plan-time wildcard drop #1625). A runtime-marker auto-selection therefore scheduled both short and long twins, plus the long archive, on the cluster; they raced the shared `results/gvcfs/{sample}.g.vcf.gz` and left mismatched `.tbi`/`.csi` indexes. `long_contig_mode` is now a static plan-time selector: `false` (default; TOML bool or string) gates short twins on `config.long_contig_mode == false`; `true` gates long twins/archive on `config.long_contig_mode == true`. Engine comparison operators fail open for TOML numbers/lists/tables (all `==`/`!=` comparisons evaluate false, and arrays such as `["true"]` render as `true` in templates), so `validate_long_contig_mode` is a plan-time guard with `when = "!(config.long_contig_mode == true) && !(config.long_contig_mode == 'true') && !(config.long_contig_mode == false) && !(config.long_contig_mode == 'false')"`; it runs before `resolve_long_contig_mode` and fails fast for `auto`, invalid strings, numbers, lists and tables. `resolve_long_contig_mode` is unconditional (`when = "true"`, no inputs, depends on the guard): `false` succeeds as a no-op writing `SHORT`, `true` writes `LONG`, and its direct fallback rejects `auto`/other values. No `when` uses `file_exists()` or marker files; `resolve` clears legacy `.long_contig.flag`/`.short_contig.flag` files. Default/false plans run short twins only (plus mode validation/resolve: 13 rules); true plans run long twins plus archive; invalid/auto plans schedule guard+resolve and no twins, then fail fast before any calling/archive output. Index-producing short/long twins remove the opposite `.tbi`/`.csi` at start; `test/test_index_cleanup.py` executes all 39 actual index-producing rule shells with seeded opposite indexes and asserts cleanup + selected index publication. `test/test_cluster_parity.py` executes the real engine mock-SLURM cluster path on fresh/`--rerun` runs for standard GATK/archive, external-BAM and `intervals_enabled` `output_pattern` chains (including typed invalid TOML failures and short→long mode-switch cleanup), proving exactly one twin with matching `.tbi`/`.csi` and no duplicate output race. The bcftools, DeepVariant, postprocess and gvcf-input long chains are covered by dry-run plan gates, static audits and direct boundary-stub shell tests (not full mock-SLURM chains). Wildcard-bearing twins rerun on reference flips in explicit modes; `auto` reference flips fail fast and execute zero twins. Changing the reference or mode in an existing work directory still requires a fresh run or `--rerun`; cluster/benchmark profiles must pass `long_contig_mode=true` for long references (and `false` for short references if overriding the default).
 14. **GATK cannot read `.csi`-indexed VCFs** (verified with GATK 4.6.2.0: VariantFiltration and GenomicsDBImport reject `.csi`, accepting `.tbi`/`.idx`; GATK also silently writes no index for `-O x.vcf.gz` on long contigs). Upstream's long-mode `variant_filtration` feeds `raw.vcf.gz` + `.csi` to GATK and fails; the port's `variant_filtration_long` converts to plain `.vcf` in-shell (`bcftools view -O v`), filters, and re-indexes with `bcftools index -f -c`. GenomicsDBImport reads the plain work gVCFs via GATK `.idx` (created by `gatk IndexFeatureFile` in `concat_interval_gvcfs_long`); GATK reads plain `.vcf` without any index for streaming tools, but db import strictly requires `.idx`. Memory: the port mirrors upstream's default GATK heap (`-Xmx7000m` = upstream profile `mem_mb_reduced: attempt * 7000`). A fully homozygous-reference interval over a contig at the CSI limit can exhaust this heap at gVCF finalization (GATK materializes the whole hom-ref block's depth array for `getMedianDP`; a 600 Mb hom-ref block peaks around 7.2 GB and dies with `OutOfMemoryError` at the default heap — verified live, upstream-inherited since upstream assigns whole contigs to intervals too, `BALANCING_WITHOUT_INTERVAL_SUBDIVISION`). Raise `-Xmx` in the two interval HaplotypeCaller rules (short and long) for such references. The postprocess module is bcftools-only, so its long mode needs no GATK workaround: the `*_long` twins produce and consume `.csi` directly. Two long-chain fixes on top of PR #17: `concat_interval_gvcfs_long` and `concat_interval_vcfs_long` stage bgzip-compressed, indexed copies of the plain per-interval gVCFs / per-shard VCFs in `results/{gvcfs,vcfs}/work/` before concatenating — `bcftools concat` cannot read the plain `.g.vcf`/`.vcf` files the long HaplotypeCaller and GenotypeGVCFs emit (GATK `.idx` convention). One long-chain fix on top of PR #17: `concat_interval_gvcfs_long` stages bgzip-compressed, indexed copies of the plain per-interval gVCFs in `results/gvcfs/work/` before concatenating — `bcftools concat` cannot read the plain `.g.vcf` files the long HaplotypeCaller emits.
 
 15. **Upstream `temp()` maps to the engine's `temporary = true`, not `temp_output`**: in oxo-flow 0.35.0 `temp_output` removes files only when a rule **fails** (failure-only cleanup), while `temporary = true` is the success-path sweep after every dependent completes. The port therefore uses `temporary = true` for `fastp`/`fastp_srr` trimmed reads, `genmap_index`, and the cohort/per-shard GenomicsDB archives. `temporary` is rule-level, so the fastp JSON — which upstream keeps and `collect_fastp_stats` rereads on a rerun — is declared `protected_output`; the sweep skips protected outputs, and so does `oxo-flow clean`. This needs an engine that honors `protected_output` in the end-of-run sweep (oxo-flow ≥ 0.29.0): on older engines the JSON would be swept, and a later rerun that needs `collect_fastp_stats` would regenerate fastp. Leaf temporary rules keep their outputs; none of the fastp/genmap rules is a leaf when its branch is enabled. With `[engine]` disk thresholds configured the sweep only runs under disk pressure; this workflow declares none, so the sweep runs unconditionally, subject to its all-dependents-completed gate (deviation 18). This refresh converts only the four v2.3.1 markers; the port's earlier `temp_output` declarations (raw BAMs, `bam_stats`, `mosdepth`, …) and upstream's pre-v2.3.1 `temp()` on `download_sra` FASTQs predate it and are not converted — auditing them is a follow-up.
 16. **`qc_pca_dims` knob kept**: upstream hardcodes 10 PCs (`min(N-1, 10)`); the port keeps `qc_pca_dims` (default 10, byte-identical to upstream) and caps it at `N-1`. Setting it above 10 intentionally diverges.
 17. **Upstream's EXIT-trap `|| true` hardening (#366) is not ported**: a failed cleanup can still fail an otherwise finished rule. The fix is mechanical (`trap '... || true' EXIT`) and is tracked as a follow-up; this refresh is limited to the QC `--grm-maf` fix and the temp markers.
-18. **GenomicsDB temp archives are gated by the short/long twins**: `joint_genomics_db_import[_long]` and `gatk_genomics_db_import_interval[_long]` declare their archives `temporary = true` per upstream, but both the short and long genotyper rules declare the same tar as input. Exactly one twin is enabled by its `when` gate; the other is skipped and never checkpoint-completed, and the engine's sweep/reclaim deletes only when every DAG dependent is completed. A synthetic engine-0.35.0 workflow reproduces this (`temporary rule 'producer' kept: dependents not complete yet (consumer_long)`), so these archives are currently retained. They will prune if the engine treats when-false consumers as satisfied or the long branch moves to a distinct archive path. `fastp`/`fastp_srr` were live-verified to prune; `genmap_index` has a single ungated consumer and its directory sweep was verified by DAG inspection and a synthetic rule-level sweep, not a live GenMap run.
+18. **GenomicsDB temp archives are gated by the short/long twins**: `joint_genomics_db_import[_long]` and `gatk_genomics_db_import_interval[_long]` declare their archives `temporary = true` per upstream, but both the short and long genotyper rules declare the same tar as input. Exactly one twin is enabled by its `when` gate; the other is skipped and never checkpoint-completed, and the engine's sweep/reclaim deletes only when every DAG dependent is completed. A synthetic engine workflow (verified on 0.35.0 and still exercised on pinned 0.36.1) reproduces this (`temporary rule 'producer' kept: dependents not complete yet (consumer_long)`), so these archives are currently retained. They will prune if the engine treats when-false consumers as satisfied or the long branch moves to a distinct archive path. `fastp`/`fastp_srr` were live-verified to prune; `genmap_index` has a single ungated consumer and its directory sweep was verified by DAG inspection and a synthetic rule-level sweep, not a live GenMap run.
+19. **`reference_source` freshness needs `--rerun` or a fresh directory**: `prepare_reference` keeps upstream's `input = []` (a local `reference_source` is not a declared input), so the engine's freshness check sees only the declared output. Changing `reference_source` while keeping `reference_name` and an existing `results/reference/<name>.fa.gz` leaves `prepare_reference` "outputs up-to-date" on a plain run (verified with engine 0.36.1 dry-run); use `--rerun` or a fresh run directory when switching the source. The rule records `reference_source=<path>` in its log, clears stale output first, rejects missing/empty/non-FASTA/short-text sources, validates the compressed output with `bgzip -t`, and uses pipefail so a failed `gunzip` can never be masked by an empty `bgzip` stream.
+20. **Fail-closed shell hardening, multi-library read groups, long-contig routing and SRA validation**: every rule shell runs `set -euo pipefail`; multi-step tool sequences stage outputs in job-private `mktemp -d` directories under `${TMPDIR:-/tmp}` (staging VCF/gVCF/interval outputs before moving them into declared paths), clear stale declared outputs at start, validate required outputs before publishing (BGZF/CSI/gzip magic, BAM `samtools quickcheck` + `@HD/@SQ/@RG` header, `.bai` `samtools idxstats`, non-empty FASTA/VCF/TSV/interval-list) and fail closed on tool failure. `prepare_plink_inputs.py` requires the contig map's `original_contig`, `plink_contig` and `admixture_id` columns (matching upstream), and both it and `vcftools_individuals.py` check every bcftools/vcftools exit status and declared output (`--FILTER-summary`, `--depth`, `--het`, `--missing-indv`), fail loudly with the tool/flag and log path, distinguish legitimate zero-variant VCFs (all samples retained with an explicit log note) from zero-sample VCFs (explicit error), and clear stale outputs on failure. `qc_subsample_snps` no longer uses `eval` (the scaffold exclusion token is passed as one quoted argument) and fails on any pipeline stage/index/query failure. `bwa_mem` sets the read-group `LB:{library}` (matching upstream's library id; single-library default `u1`, multi-library `u1,u2` produce distinct `LB` labels) and its pipeline relies on `pipefail` so a complete-looking BWA stream followed by a BWA failure still fails; `markdup_library` validates the staged BAM and `.bai` before discarding the generated `.bai`. `filter_picard_intervals` is a shell rule calling `python3 scripts/interval_list_tools.py filter`. Engine 0.36.1 normalizes `script` fields to `python <tokens>`, so the old explicit `script = "python ..."` prefix was redundant and the actual failure on the audit host was that the rule's environment had no Python on PATH (exit 127). `envs/gatk.yaml` now pins `python=3.10.22`, and the `qc_subsample`/`qc_vcftools` script-rule envs pin `python=3.12.16`; the static audit rejects explicit interpreter prefixes and shell metacharacters in `script` fields. `download_sra` treats a failed `vdb-dump --info` as fatal (no `|| true` on the assignment), requires a numeric `SEQ`, allows a missing `PRIM` only as an explicit logged `PRIM=0`, rejects non-numeric `PRIM`, and only tolerates `|| true` on the log-only grep and a separately validated sample count. `long_contig_mode` defaults to `"false"` and accepts TOML booleans or the strings `"true"`/`"false"`; `"auto"` and any other value, including TOML numbers/lists/tables, fail fast in `validate_long_contig_mode` and `resolve_long_contig_mode` (engine 0.36.1 plan-time `when` evaluation, issue #1627; related #1625). Every rule resolves to an exact-pinned conda spec (or the checksum-pinned DeepVariant repo-local installer); no docker/singularity directives remain.
 
 Version pinning: upstream envs declare only `>=` ranges with no lockfile;
-exact pins (fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, bcftools
-1.23, sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16) were resolved
-from bioconda/conda-forge at port time (2026-08-15); `plink2` follows
-upstream's v2.3.1 floor `>=2.0.0b1` (required for `--grm-maf`). The
-DeepVariant env pins its complete Python stack (TF 2.16.1, tf-keras 2.16.0,
-Keras 3.5.0, JAX 0.4.30, etils, intervaltree, ml_collections, psutil, etc.),
-its wheel build backend (`setuptools==70.3.0`, `wheel==0.44.0`) and its GCS
-artifact manifest (`artifacts.json`: generation + md5 per object); its
-helper-bundle SHA-256 is embedded in the spec so `_tools` edits change the
-bench env hash. Upstream default-profile thread overrides (fastp 6, bwa_mem
-16) are runtime knobs; the port keeps the rules' own declarations (4 and 8).
+every direct dependency in every `envs/*.yaml` spec is exact-pinned and was
+dry-run solved for linux-64 (conda-forge + bioconda) at audit time
+(2026-12-19): fastp 1.3.6, samtools 1.24, bwa 0.7.19, gatk4 4.6.2.0, picard
+3.5.0, bcftools 1.23.1 (1.24 in the GATK env, 1.25 in the GLnexus env),
+sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16, sambamba 1.0.1, bedtools
+2.31.1, clam 1.1.4, genmap 1.3.0, glnexus 1.4.1, htslib 1.25, plink2
+2.0.0b1.post4 (`>=2.0.0b1` upstream floor, required for `--grm-maf`), plink
+1.90, admixture 1.3.0, python 3.12.16, pandas 2.3.3, numpy 2.5.5, zarr
+3.4.2, coreutils 9.12, and the QC dashboard's R 4.5.3 stack (r-tidyverse
+2.0.0, r-plotly 4.12.1, r-flexdashboard 0.6.3, r-rmarkdown 2.32, r-ape
+5.8_1, r-reshape2 1.4.5, bioconductor-ggtree 4.0.5, r-ggmap 4.0.2, r-ggplot2
+4.0.5). The DeepVariant env pins its complete Python stack (TF 2.16.1,
+tf-keras 2.16.0, Keras 3.5.0, JAX 0.4.30, etils, intervaltree,
+ml_collections, psutil, etc.), its wheel build backend (`setuptools==70.3.0`,
+`wheel==0.44.0`) and its GCS artifact manifest (`artifacts.json`: generation
++ md5 per object); its helper-bundle SHA-256 is embedded in the spec so
+`_tools` edits change the bench env hash. `test/test_env_pins.py` audits the
+exact pins, env references and absence of container directives; setting
+`RUN_ENV_SOLVE=1` runs the linux-64 dry-run solves. Upstream default-profile
+thread overrides (fastp 6, bwa_mem 16) are runtime knobs; the port keeps the
+rules' own declarations (4 and 8).
 
 ## Test
 
-Run the acceptance suite (validate + lint + dry-run, plus regressions for
-the v2.3.1 `--grm-maf` shell, the plink2 env floor and the temp markers)
-against the committed fixture data:
+Run the acceptance suite (validate + lint + dry-run, static checks,
+env-pin/container audit, executed boundary-stub shell/script tests, dry-run
+plan-gate tests and mutation sensitivity checks) against the committed
+fixture data:
 
 ```bash
 bash test/run.sh
+# optional linux-64 env solve audit (needs conda + conda-forge/bioconda egress):
+RUN_ENV_SOLVE=1 python3 test/test_env_pins.py
 ```
 
-The temp-marker checks need Python 3.11+ (`tomllib`). CI's pinned 0.16
-engine runs the synthetic twin/control sweep regression, but its sweep
-ignores wildcard `protected_output` patterns; protected-output sweep
-semantics were live-verified on engine 0.35.0.
+The suite requires Python 3.11+ (`tomllib`) and an `oxo-flow` binary (`OXO`,
+default `oxo-flow`; CI installs the checksum-verified v0.36.1 release asset).
+`test/run.sh` runs:
+- `test/test_env_pins.py`: exact env pins, env references, helper-bundle
+  hash, DeepVariant GLIBC>=2.34 boundary, no container directives, every
+  shell strict with no unapproved `|| true`, `script` rules limited to
+  existing relative `scripts/*.py` paths with no explicit interpreter prefix
+  or shell metacharacters, every rule invoking Python (script field or shell)
+  backed by a direct Python pin in its own conda env, static plan-time
+  structural long-contig gates (every `_long`/archive/compress and `.gz.tbi`
+  rule must carry its static gate; no `file_exists`/markers; guard/resolve
+  validation; default false), and `bash -n` on every rendered rule shell.
+- `test/test_plink_inputs.py` / `test/test_vcftools_individuals.py`:
+  executed bcftools/vcftools failure injection, stale-output cleanup,
+  zero-variant/zero-sample paths, AD-only vs DP vs AD+DP paths, zero-variant
+  GT/AD/GT+DP VCFs, numeric filters and BGZF/CSI validation using
+  deterministic stub tools.
+- `test/test_rules_core.py` / `test/test_rules_sweep.py` /
+  `test/test_scripts_misc.py`: boundary-stub execution of the fixed rule
+  shells (bwa/markdup/prepare_reference/resolve_long_contig_mode/validate_long_contig_mode/
+  qc_subsample_snps/qc_plink/qc_admixture, normalize/concat/interval/
+  postprocess/callable-sites metrics, bcftools/DeepVariant branches,
+  long-path twins and compress/archive rules, the intervals_enabled GATK
+  chain `picard_intervals -> filter_picard_intervals ->
+  create_gvcf_intervals -> gatk_haplotypecaller_interval ->
+  concat_interval_gvcfs`, and `bwa_mem` complete-stream-then-failure
+  pipefail), failure/rerun/stale injection, numeric assertions and
+  DeepVariant CLI/installer boundary tests. The complex `download_sra` port
+  is covered by shell syntax/static fail-closed checks and its pre-existing
+  live HPC evidence rather than a full local stub matrix. This is not a full
+  executed matrix over all 109 rules: the suite executes the 39
+  index-producing short/long twin shells, the mode validation/resolve shells
+  and the other boundary-stub tests above (plus direct unit tests for the
+  Python helper scripts); the remaining rules are covered by
+  `validate`/`lint`/dry-run plan checks, `bash -n`, static audits and
+  pre-existing live evidence.
+- `test/test_plans.py`: engine 0.36.1 dry-run plan gates for static
+  long-contig modes (default/false short only, bool/string true long only,
+  stale marker files ignored, auto/invalid schedule guard+resolve with no
+  twins, and TOML typed invalid values 1/0/2/-1/1.0/[]/["true"]/{x=1}
+  planned through the guard), external-BAM
+  GATK twins, synthetic local engine `run` probes for explicit modes and
+  auto/typed-invalid fail-fast (including no-wildcard twins sharing one output
+  path and valid false/true mode output assertions),
+  single/multi-library `LB` labels, all branch toggles, input types
+  (fastq/srr/bam/gvcf) and `reference_source` staleness + `--rerun` semantics.
+- `test/test_cluster_parity.py`: executed engine mock-SLURM cluster path
+  (vendored Apache-2.0 shims from oxo-flow v0.36.1's test fixtures) on fresh
+  and `--rerun` runs: default/false/true/auto standard GATK+archive twins,
+  external-BAM trio, reference flips with wildcard-bearing twins, short→long
+  mode-switch stale-index cleanup, typed invalid TOML modes (1/0/2/-1/1.0/[]/
+  ["true"]/{x=1}) failing fast, and the `intervals_enabled` `output_pattern`
+  chain; asserts exactly one twin, matching `.tbi`/`.csi` indexes, and no
+  duplicate output race. bcftools/DeepVariant/postprocess/gvcf-input long
+  chains are dry-run/static + direct boundary-stub verified, not full
+  mock-SLURM chains.
+- `test/test_mutations.py`: 27 revert-sensitivity cases proving focused
+  tests fail when each fix is reverted (including long/short static gates,
+  auto/typed-invalid guard fail-fast, static+plan gate deletion for
+  `postprocess_drop_indel_snps_long`, all index-cleanup lines, cluster auto
+  race regression, external guard, interval filter interpreter, script-field
+  prefix, Python env pin and BWA pipefail).
+
+The temp-marker checks need Python 3.11+ (`tomllib`). CI runs the pinned
+v0.36.1 engine; protected-output sweep semantics were live-verified on
+engine 0.35.0 and the synthetic twin/control sweep regression runs in CI.
+The DeepVariant branch remains an opt-in glibc>=2.34 boundary (fail-fast
+GLIBC>=2.34 guard tested offline; not executed on the glibc 2.28 bench
+host).
 
 Environment smoke test on the csu-bioinfo bench host (Rocky Linux 8,
 glibc 2.28, 2026-12-18; built from the pinned GCS artifacts via the

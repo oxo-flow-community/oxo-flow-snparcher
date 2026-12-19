@@ -3,4 +3,5 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - bcftools=1.23
+  - bcftools=1.23.1
+  - python=3.12.16

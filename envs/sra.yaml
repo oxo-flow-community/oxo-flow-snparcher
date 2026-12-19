@@ -5,12 +5,11 @@ channels:
 dependencies:
   - sra-tools=3.2.1
   # collate + fastq for the sam-dump path on aligned (cSRA) runs. The pipeline
-  # is one shell block, so sra-tools and samtools must share a prefix. This
-  # matches the floor in samtools.yaml but does not lock the two together;
-  # pin both to an exact version if download and mapping must agree.
-  - samtools>=1.23
-  - pigz>=2.6
-  - curl>=7.73
-  - ffq>=0.3.1
-  - jq
-  - coreutils  # md5sum, verifying ENA downloads on the fallback path
+  # is one shell block, so sra-tools and samtools must share a prefix; both are
+  # pinned exactly here (1.24 matches envs/samtools.yaml).
+  - samtools=1.24
+  - pigz=2.8
+  - curl=8.24.0
+  - ffq=0.3.1
+  - jq=1.8.2
+  - coreutils=9.12  # md5sum, verifying ENA downloads on the fallback path

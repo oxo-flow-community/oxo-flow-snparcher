@@ -3,7 +3,7 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - python>=3.10
-  - pandas
-  - admixture
-  - coreutils  # mktemp/realpath/rm for the v2.3.0 private-work-dir run block
+  - python=3.12.16
+  - pandas=2.3.3
+  - admixture=1.3.0
+  - coreutils=9.12  # mktemp/realpath/rm for the v2.3.0 private-work-dir run block

@@ -3,4 +3,4 @@ channels:
   - conda-forge
   - bioconda
 dependencies:
-  - clam>=1.1
+  - clam=1.1.4
