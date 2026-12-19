@@ -38,7 +38,7 @@ def load_contig_map(map_file):
     rename_map = {}
     with open(map_file) as handle:
         header = handle.readline().rstrip("\n").split("\t")
-        required = {"original_contig", "plink_contig"}
+        required = {"original_contig", "plink_contig", "admixture_id"}
         if not required.issubset(set(header)):
             raise ValueError(f"Contig map is missing required column(s): {sorted(required)}")
         orig_i = header.index("original_contig")

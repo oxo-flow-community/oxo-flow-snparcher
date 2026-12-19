@@ -117,10 +117,13 @@ class PreparePlinkInputsTest(unittest.TestCase):
             self.assertIn("qcctg1", handle.read())
 
     def test_missing_contig_map_column_fails(self):
-        self.map.write_text("original_contig\tother\nchr1\tqcctg1\n")
-        proc = self.run_script()
-        self.assertNotEqual(proc.returncode, 0)
-        self.assertFalse(self.out_vcf.exists())
+        for header in ("original_contig\tother", "original_contig\tplink_contig"):
+            with self.subTest(header=header):
+                self.map.write_text(header + "\nchr1\tqcctg1\n")
+                proc = self.run_script()
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("admixture_id", proc.stderr)
+                self.assertFalse(self.out_vcf.exists())
 
     def test_malformed_fai_fails(self):
         self.fai.write_text("chr1\t1000\n")

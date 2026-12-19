@@ -145,6 +145,76 @@ MUTATIONS = [
         "selector": "EnvPinAuditTest.test_no_container_directives_in_workflow_or_envs",
     },
     {
+        "name": "long_twin_when_reverted_to_marker_presence",
+        "path": "main.oxoflow",
+        "replacements": [
+            ("(config.long_contig_mode != false && (config.long_contig_mode != 'auto' || !file_exists(\\\"results/reference/.short_contig.flag\\\")))",
+             "(file_exists(\\\"results/reference/.long_contig.flag\\\") && config.long_contig_mode != false)"),
+        ],
+        "module": "test_plans.py",
+        "selector": "LongContigModePlanTest.test_fresh_plans_without_flag_true_false_auto",
+    },
+    {
+        "name": "resolve_short_marker_not_written",
+        "path": "main.oxoflow",
+        "replacements": [
+            ("touch results/reference/.short_contig.flag",
+             ": # mutation: omit short marker"),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "ResolveLongContigModeTest.test_auto_boundary_536870911_is_short_and_536870912_is_long",
+    },
+    {
+        "name": "external_gatk_short_guard_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ("when = \"config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam' && (config.long_contig_mode == false || (config.long_contig_mode == 'auto' && !file_exists(\\\"results/reference/.long_contig.flag\\\")))\"",
+             "when = \"config.variant_tool == 'gatk' && !config.intervals_enabled && wildcard.input_type == 'bam'\""),
+        ],
+        "module": "test_plans.py",
+        "selector": "ExternalBamLongGuardPlanTest.test_flag_present_true_and_auto_do_not_schedule_short_external",
+    },
+    {
+        "name": "filter_picard_explicit_python_prefix",
+        "path": "main.oxoflow",
+        "replacements": [
+            ("python3 scripts/interval_list_tools.py filter",
+             "python scripts/interval_list_tools.py filter"),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "FilterPicardIntervalsTest.test_success_filters_short_contigs_and_is_a_shell_rule",
+    },
+    {
+        "name": "script_field_python_prefix",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('script = "scripts/collect_fastp_stats.py {input} {output}"',
+             'script = "python scripts/collect_fastp_stats.py {input} {output}"'),
+        ],
+        "module": "test_env_pins.py",
+        "selector": "EnvPinAuditTest.test_script_rules_reference_existing_python_files",
+    },
+    {
+        "name": "bwa_pipefail_disabled",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('set -euo pipefail\nmkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"\nrm -f "{output[0]}"\nWORK=$(mktemp -d "${TMPDIR:-/tmp}/bwa_mem_XXXXXX")',
+             'set -euo\nmkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"\nrm -f "{output[0]}"\nWORK=$(mktemp -d "${TMPDIR:-/tmp}/bwa_mem_XXXXXX")'),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "BwaMemTest.test_bwa_complete_stream_then_failure_needs_pipefail",
+    },
+    {
+        "name": "python_script_env_pin_removed",
+        "path": "envs/qc_subsample.yaml",
+        "replacements": [
+            ("  - bcftools=1.23.1\n  - python=3.12.16",
+             "  - bcftools=1.23.1"),
+        ],
+        "module": "test_env_pins.py",
+        "selector": "EnvPinAuditTest.test_python_rules_declare_python_direct_dependency",
+    },
+    {
         "name": "deepvariant_glibc_guard_relaxed",
         "path": "envs/_tools/deepvariant_1_10_0/deepvariant_1_10_0/cli.py",
         "replacements": [("if ver is not None and ver < (2, 34):",

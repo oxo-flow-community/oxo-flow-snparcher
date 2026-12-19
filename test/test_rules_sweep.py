@@ -501,5 +501,306 @@ class BcftoolsCallBranchesTest(RuleCase):
             self.assertFalse((self.work / rel).exists())
 
 
+
+class FilterPicardIntervalsTest(RuleCase):
+    FIXTURE = (
+        "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n@SQ\tSN:chr2\tLN:100\n"
+        "chr1\t1\t1000\t+\tinterval_1\nchr2\t1\t100\t+\tinterval_2\n"
+    )
+
+    def run_filter(self, text=None, min_len="500", stale=False):
+        files = {"results/intervals/picard.interval_list":
+                 self.FIXTURE if text is None else text}
+        out = self.work / "results/intervals/filtered.interval_list"
+        if stale:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("STALE")
+        return self.run_rule(
+            "filter_picard_intervals", files=files,
+            config={"intervals_min_contig_length": min_len},
+        )
+
+    def test_success_filters_short_contigs_and_is_a_shell_rule(self):
+        proc, outs, log, shell, _env = self.run_filter()
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertIn("python3 scripts/interval_list_tools.py filter", shell)
+        self.assertNotIn("scripts =", shell)
+        text = (self.work / outs[0]).read_text()
+        self.assertIn("@SQ\tSN:chr2\tLN:100", text)
+        self.assertIn("chr1\t1\t1000", text)
+        self.assertNotIn("chr2\t1\t100", text)
+        self.assertIn("Retained 1 of 2 interval(s)", (self.work / log).read_text())
+
+    def test_min_length_zero_copies_all(self):
+        proc, outs, _log, _shell, _env = self.run_filter(min_len="0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual((self.work / outs[0]).read_text(), self.FIXTURE)
+
+    def test_removing_all_intervals_and_malformed_input_fail_closed(self):
+        proc, outs, log, _shell, _env = self.run_filter(min_len="2000", stale=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertIn("removed all intervals", (self.work / log).read_text())
+        bad = "@HD\tVN:1.6\nchr1\t1\t1000\t+\tinterval_1\n"
+        proc, outs, log, _shell, _env = self.run_filter(text=bad, stale=True)
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertIn("no @SQ LN entry", (self.work / log).read_text())
+        (self.work / "results/intervals/picard.interval_list").unlink()
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "filter_picard_intervals", files={},
+            config={"intervals_min_contig_length": "0"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+
+
+class IntervalsGatkBranchTest(RuleCase):
+    REF = [
+        "results/reference/my_organism.fa.gz",
+        "results/reference/my_organism.fa.gz.fai",
+        "results/reference/my_organism.dict",
+    ]
+
+    def _seed(self):
+        return {
+            "results/reference/my_organism.fa.gz": "dummy",
+            "results/reference/my_organism.fa.gz.fai": "chr1\t1000\t6\t60\t61\n",
+            "results/reference/my_organism.dict": "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n",
+            "results/bams/merged/sample1.bam": "dummy",
+            "results/bams/merged/sample1.bam.csi": "dummy",
+        }
+
+    def test_interval_gatk_chain_end_to_end_success(self):
+        self._seed()
+        proc, outs, _log, _shell, _env = self.run_rule("picard_intervals")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((self.work / outs[0]).is_file())
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "filter_picard_intervals", config={"intervals_min_contig_length": "500"}
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        filtered = (self.work / outs[0]).read_text()
+        self.assertIn("chr1\t1\t1000", filtered)
+        self.assertNotIn("chr2\t1\t100", filtered)
+        proc, _outs, _log, _shell, _env = self.run_rule(
+            "create_gvcf_intervals", outputs=[],
+            config={"intervals_scatter_count": "1"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        interval_file = self.work / "results/intervals/gvcf/sample1/0000-scattered.interval_list"
+        self.assertTrue(interval_file.is_file())
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "gatk_haplotypecaller_interval",
+            inputs=["results/bams/merged/sample1.bam",
+                    "results/bams/merged/sample1.bam.csi"] + self.REF
+                   + [str(interval_file.relative_to(self.work))],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for rel in outs:
+            self.assertTrue((self.work / rel).is_file(), rel)
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "concat_interval_gvcfs", inputs=[outs[0]],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for rel in outs:
+            self.assertTrue((self.work / rel).is_file(), rel)
+
+    def test_interval_gatk_chain_fails_closed(self):
+        self._seed()
+        proc, _outs, _log, _shell, _env = self.run_rule("picard_intervals")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "filter_picard_intervals", config={"intervals_min_contig_length": "2000"}
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+        # restore filtered list then fail the per-interval caller clearly
+        self.write("results/intervals/filtered.interval_list",
+                   FilterPicardIntervalsTest.FIXTURE)
+        proc, _outs, _log, _shell, _env = self.run_rule(
+            "create_gvcf_intervals", outputs=[],
+            config={"intervals_scatter_count": "1"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for rel in ("results/interval_gvcfs/sample1/0000.g.vcf.gz",
+                    "results/interval_gvcfs/sample1/0000.g.vcf.gz.tbi"):
+            self.write(rel, "STALE")
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "gatk_haplotypecaller_interval",
+            inputs=["results/bams/merged/sample1.bam",
+                    "results/bams/merged/sample1.bam.csi"] + self.REF
+                   + ["results/intervals/gvcf/sample1/0000-scattered.interval_list"],
+            extra_env={"STUB_FAIL": "gatk:HaplotypeCaller"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        for rel in outs:
+            self.assertFalse((self.work / rel).exists(), rel)
+
+
+class LongPathRulesTest(RuleCase):
+    REF = [
+        "results/reference/my_organism.fa.gz",
+        "results/reference/my_organism.fa.gz.fai",
+        "results/reference/my_organism.dict",
+    ]
+
+    def test_gatk_haplotypecaller_long_family_success_failure(self):
+        cases = [
+            ("gatk_haplotypecaller_long", "results/bams/merged"),
+            ("gatk_haplotypecaller_markdup_long", "results/bams/markdup"),
+            ("gatk_haplotypecaller_external_long", "results/bams/input"),
+        ]
+        for rule, bamdir in cases:
+            with self.subTest(rule=rule):
+                files = {f"{bamdir}/sample1.bam": "dummy",
+                         f"{bamdir}/sample1.bam.csi": "dummy",
+                         **{p: "dummy" for p in self.REF}}
+                proc, outs, _log, _shell, _env = self.run_rule(rule, files=files)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                for rel in outs:
+                    (self.work / rel).write_text("STALE")
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, extra_env={"STUB_FAIL": "gatk:HaplotypeCaller"}
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+
+    def test_variant_filtration_long_success_failure(self):
+        files = {
+            "results/vcfs/work/raw.vcf": "dummy",
+            "results/vcfs/work/raw.vcf.idx": "dummy",
+            **{p: "dummy" for p in self.REF},
+        }
+        proc, outs, _log, _shell, _env = self.run_rule("variant_filtration_long", files=files)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        for rel in outs:
+            self.assertTrue((self.work / rel).is_file(), rel)
+        for rel in outs:
+            (self.work / rel).write_text("STALE")
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "variant_filtration_long", files=files,
+            extra_env={"STUB_FAIL": "gatk:VariantFiltration"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        for rel in outs:
+            self.assertFalse((self.work / rel).exists(), rel)
+
+    def test_compress_and_archive_rules_success_failure(self):
+        cases = {
+            "archive_gatk_gvcf": {
+                "results/gvcfs/work/sample1.g.vcf": "dummy",
+                "results/gvcfs/work/sample1.g.vcf.idx": "dummy",
+            },
+            "archive_gatk_gvcf_markdup": {
+                "results/gvcfs/work/sample1.g.vcf": "dummy",
+                "results/gvcfs/work/sample1.g.vcf.idx": "dummy",
+            },
+            "archive_gatk_gvcf_external": {
+                "results/gvcfs/work/sample1.g.vcf": "dummy",
+                "results/gvcfs/work/sample1.g.vcf.idx": "dummy",
+            },
+            "archive_deepvariant_gvcf": {
+                "results/deepvariant/sample1.g.vcf": "dummy",
+            },
+            "compress_joint_raw_vcf": {
+                "results/vcfs/work/raw.vcf": "dummy",
+                "results/vcfs/work/raw.vcf.idx": "dummy",
+            },
+            "compress_filtered_vcf": {
+                "results/vcfs/work/filtered.vcf": "dummy",
+                "results/vcfs/work/filtered.vcf.idx": "dummy",
+            },
+            "compress_interval_raw_vcf": {
+                "results/vcfs/work/raw.vcf": "dummy",
+                "results/vcfs/work/raw.vcf.idx": "dummy",
+            },
+        }
+        for rule, files in cases.items():
+            with self.subTest(rule=rule):
+                proc, outs, _log, _shell, _env = self.run_rule(rule, files=files)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                for rel in outs:
+                    (self.work / rel).write_text("STALE")
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, extra_env={"STUB_FAIL": "bcftools:index"}
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+
+    def test_postprocess_long_twins_success_failure(self):
+        cases = [
+            ("postprocess_basic_filter_long",
+             {"results/vcfs/raw.vcf.gz": "dummy",
+              "results/postprocess/include_samples.txt": "sample1\n"},
+             "bcftools:+fill-tags"),
+            ("postprocess_strict_filter_long",
+             {"results/postprocess/callable_sites_filtered.bed": "chr1\t1\t100\n",
+              "results/postprocess/basic.vcf.gz": "dummy",
+              "results/postprocess/basic.vcf.gz.csi": "dummy"},
+             "bcftools:view"),
+            ("postprocess_subset_indels_long",
+             {"results/postprocess/filtered.vcf.gz": "dummy",
+              "results/postprocess/filtered.vcf.gz.csi": "dummy"},
+             "bcftools:view"),
+            ("postprocess_subset_snps_long",
+             {"results/postprocess/filtered.vcf.gz": "dummy",
+              "results/postprocess/filtered.vcf.gz.csi": "dummy"},
+             "bcftools:view"),
+            ("postprocess_drop_indel_snps_long",
+             {"results/postprocess/clean_snps_prefilter.vcf.gz": "dummy",
+              "results/postprocess/clean_snps_prefilter.vcf.gz.csi": "dummy"},
+             "bcftools:query"),
+        ]
+        for rule, files, fail in cases:
+            with self.subTest(rule=rule):
+                extra_env = {"STUB_QUERY_LINES": "1"}
+                if rule == "postprocess_drop_indel_snps_long":
+                    extra_env = {"STUB_QUERY_LINES": "1"}
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, extra_env=extra_env,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                for rel in outs:
+                    (self.work / rel).write_text("STALE")
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, extra_env={**extra_env, "STUB_FAIL": fail},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+
+    def test_deepvariant_long_rules(self):
+        cases = [
+            ("deepvariant_call_long", "results/bams/merged"),
+            ("deepvariant_call_markdup_long", "results/bams/markdup"),
+            ("deepvariant_call_external_long", "results/bams/input"),
+        ]
+        for rule, bamdir in cases:
+            with self.subTest(rule=rule):
+                files = {f"{bamdir}/sample1.bam": "dummy",
+                         f"{bamdir}/sample1.bam.csi": "dummy",
+                         **{p: "dummy" for p in self.REF}}
+                proc, outs, _log, _shell, _env = self.run_rule(rule, files=files)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                for rel in outs:
+                    (self.work / rel).write_text("STALE")
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, extra_env={"STUB_FAIL": "run_deepvariant"}
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

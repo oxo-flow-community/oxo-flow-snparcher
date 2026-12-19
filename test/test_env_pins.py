@@ -23,10 +23,10 @@ PIN_RE = re.compile(r"^[A-Za-z0-9_.\-]+=[0-9][A-Za-z0-9_.+\-]*(?:=[A-Za-z0-9_.+\
 PIP_EXACT_RE = re.compile(r"^[A-Za-z0-9_.\-\[\]]+==[^\s*<>=!,]+$")
 LOCAL_INSTALLER_RE = re.compile(r"^\./_tools/deepvariant_1_10_0$")
 ALLOWED_OR_TRUE = {
-    'SRA_INFO=$(vdb-dump --info "$SRA" 2>/dev/null || true)',
+    # logging only: status of vdb-dump --info is checked before this line
     "echo \"$SRA_INFO\" | grep -E '^(SEQ|REF|PRIM|SEC) ' >> {log} || true",
+    # gated count: zero samples is validated separately by the rule
     "NUM_SAMPLES=$(echo \"{config.samples_list}\" | tr ',' '\\n' | grep -c . || true)",
-    " | grep -c . || true)",
 }
 
 
@@ -148,6 +148,63 @@ class EnvPinAuditTest(unittest.TestCase):
             lines = [l.strip() for l in shell.splitlines() if l.strip() and not l.strip().startswith("#")]
             if lines and (lines[-1].startswith("rm ") or lines[-1].startswith("rm\t")):
                 problems.append(f"{rule['name']}: trailing rm masks tool status")
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_script_rules_reference_existing_python_files(self):
+        """Engine runs `script` as `python <tokens>`; reject explicit
+        interpreter prefixes, shell metacharacters and missing files."""
+        workflow = tomllib.loads(MAIN.read_text())
+        problems = []
+        for rule in workflow["rules"]:
+            script = rule.get("script")
+            if script is None:
+                continue
+            tokens = script.split()
+            if not tokens:
+                problems.append(f"{rule['name']}: empty script")
+                continue
+            first = tokens[0]
+            if not (first.startswith("scripts/") and first.endswith(".py")):
+                problems.append(
+                    f"{rule['name']}: script must start with a relative scripts/*.py path, got {first!r}")
+                continue
+            if not (ROOT / first).is_file():
+                problems.append(f"{rule['name']}: script file not found: {first}")
+            for bad in ("&&", "||", ";", "|", ">", "<", "`", "$("):
+                if any(bad in t for t in tokens):
+                    problems.append(f"{rule['name']}: shell metacharacter {bad!r} in script field")
+        self.assertEqual(problems, [], "\n".join(problems))
+
+    def test_python_rules_declare_python_direct_dependency(self):
+        """Any rule invoking python (script field or shell) needs an exact
+        python pin in its own conda env: engine 0.36.1 runs `script` as
+        `python <tokens>`, and shell `python` calls rely on the activated env."""
+        workflow = tomllib.loads(MAIN.read_text())
+        cache = {}
+        problems = []
+        for rule in workflow["rules"]:
+            shell = rule.get("shell", "")
+            uses_python = "script" in rule
+            if not uses_python:
+                for line in shell.splitlines():
+                    stripped = line.strip()
+                    if stripped.startswith("#"):
+                        continue
+                    if re.search(r"(^|[;&|(]\s*|\$\()\s*python3?\s", stripped):
+                        uses_python = True
+                        break
+            if not uses_python:
+                continue
+            env = (rule.get("environment") or {}).get("conda", "")
+            if env not in cache:
+                path = ROOT / env
+                if not path.is_file():
+                    cache[env] = False
+                else:
+                    _n, _c, deps, _p, _t = parse_env(path)
+                    cache[env] = any(d.startswith("python=") for d in deps)
+            if not cache[env]:
+                problems.append(f"{rule['name']}: env {env!r} has no direct python pin")
         self.assertEqual(problems, [], "\n".join(problems))
 
     def test_all_rendered_shells_parse(self):

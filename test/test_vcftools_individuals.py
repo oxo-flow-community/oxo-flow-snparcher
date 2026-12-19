@@ -141,6 +141,45 @@ class VcftoolsIndividualsTest(unittest.TestCase):
         self.assertEqual(self.outs["depth"].read_text().count("NA"), 3)
         self.assertIn("FORMAT/DP and FORMAT/AD absent", self.log.read_text())
 
+    def test_ad_and_dp_prefers_dp_and_runs_vcftools_depth(self):
+        self.write_vcf(
+            formats=("GT", "DP", "AD"),
+            records=[
+                "chr1\t10\t.\tA\tG\t50\t.\t.\tGT:DP:AD\t0/1:4:2,2\t0/1:0:1,0\t0/1:3:1,2",
+                "chr1\t20\t.\tC\tT\t50\t.\t.\tGT:DP:AD\t0/1:6:5,1\t0/1:1:1,0\t0/1:5:2,2",
+            ],
+        )
+        proc = self.run_script(
+            min_depth="2",
+            extra_env={"STUB_VCFTOOLS_DEPTHS": '{"sample1": 5.0, "sample2": 0.5, "sample3": 4.0}'},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        log = self.log.read_text()
+        self.assertIn("FORMAT/DP found", log)
+        self.assertNotIn("FORMAT/AD found", log)
+        flags = [c["flag"] for c in H.stub_invocations(self.tmp, "vcftools")]
+        self.assertIn("--depth", flags)
+        depth = {l.split("\t")[0]: l.split("\t")[2]
+                 for l in self.outs["depth"].read_text().splitlines()[1:]}
+        self.assertEqual(depth, {"sample1": "5", "sample2": "0.5", "sample3": "4"})
+        self.assertEqual(self.outs["samps"].read_text().splitlines(), ["sample1", "sample3"])
+
+    def test_zero_variant_ad_and_gt_only_vcfs_are_legitimate(self):
+        for formats, expected_log in (
+            (("GT", "AD"), "FORMAT/AD found"),
+            (("GT",), "FORMAT/DP and FORMAT/AD absent"),
+        ):
+            with self.subTest(formats=formats):
+                self.write_vcf(formats=formats, header_only=True)
+                proc = self.run_script(min_depth="2")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                self.assertEqual(
+                    self.outs["samps"].read_text().splitlines(),
+                    ["sample1", "sample2", "sample3"],
+                )
+                self.assertEqual(self.outs["depth"].read_text().count("NA"), 3)
+                self.assertIn(expected_log, self.log.read_text())
+
     def test_zero_sample_vcf_fails_explicitly(self):
         self.write_vcf(no_samples=True)
         proc = self.run_script()

@@ -25,7 +25,7 @@ TOOLS = [
     "awk_tool_unused", "bcftools", "bwa", "samtools", "sambamba", "fastp",
     "gatk", "bedtools", "bgzip", "gunzip", "glnexus_cli", "tabix", "plink",
     "plink2", "admixture", "Rscript", "clam", "genmap", "mosdepth",
-    "run_deepvariant", "vcftools",
+    "run_deepvariant", "vcftools", "picard",
 ]
 
 
@@ -58,7 +58,7 @@ def _fmt_bool(value):
 def expand_template(template, cfg, sample="sample1", library="u1", threads=1,
                     accession="SRR000001", bam_path="input.bam",
                     gvcf_path="input.g.vcf.gz", meta=None, region="L000000",
-                    db_interval="0000", interval="0000-scattered"):
+                    db_interval="0000", interval="0000"):
     meta = meta or {}
 
     def repl(match):
@@ -86,7 +86,7 @@ def expand_template(template, cfg, sample="sample1", library="u1", threads=1,
 
 def render_rule(name, *, config=None, sample="sample1", library="u1",
                 threads=1, outputs=None, inputs=None, log=None, meta=None,
-                region="L000000", db_interval="0000", interval="0000-scattered",
+                region="L000000", db_interval="0000", interval="0000",
                 accession="SRR000001", bam_path="input.bam", gvcf_path="input.g.vcf.gz"):
     rule = rules_by_name()[name]
     cfg = config_defaults()

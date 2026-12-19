@@ -344,6 +344,10 @@ def cmd_bwa():
         for item in rg.strip("'\"").split("\\t"):
             header.append(("@" + item) if item.startswith("RG") else item)
         out = "\n".join(header) + "\nread1\t0\tchr1\t1\t60\t10M\t*\t0\t0\tACGTACGTAC\tIIIIIIIIII\n"
+        if os.environ.get("STUB_BWA_FULL_THEN_FAIL"):
+            sys.stdout.write(out)
+            sys.stdout.flush()
+            die("bwa mem failed after writing a complete valid SAM stream")
         if os.environ.get("STUB_BWA_PARTIAL"):
             sys.stdout.write(header[0] + "\n")
             die("bwa mem failed after partial header")
@@ -655,6 +659,23 @@ def cmd_mosdepth():
     Path(prefix + ".mosdepth.summary.txt").write_text("chrom\tlength\tbases\tmean\nchr1\t1000\t900\t10\n")
 
 
+def cmd_picard():
+    fail_if_needed()
+    if not ARGS or ARGS[0] != "ScatterIntervalsByNs":
+        die("unsupported picard subcommand")
+    out = None
+    for arg in ARGS:
+        if arg.startswith("OUTPUT="):
+            out = arg.split("=", 1)[1]
+    if not out:
+        die("missing OUTPUT=")
+    Path(out).parent.mkdir(parents=True, exist_ok=True)
+    Path(out).write_text(
+        "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n@SQ\tSN:chr2\tLN:100\n"
+        "chr1\t1\t1000\t+\tinterval_1\nchr2\t1\t100\t+\tinterval_2\n"
+    )
+
+
 def cmd_run_deepvariant():
     fail_if_needed()
     vcf = opt("--output_vcf")
@@ -748,6 +769,7 @@ DISPATCH = {
     "clam": cmd_clam,
     "genmap": cmd_genmap,
     "mosdepth": cmd_mosdepth,
+    "picard": cmd_picard,
     "run_deepvariant": cmd_run_deepvariant,
     "vcftools": cmd_vcftools,
 }

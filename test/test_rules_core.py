@@ -150,8 +150,10 @@ class ResolveLongContigModeTest(RuleCase):
                 )
                 self.assertEqual(proc.returncode, 0, proc.stderr)
                 self.assertEqual((self.work / outs[0]).read_text().strip(), expected)
-                flag = self.work / "results/reference/.long_contig.flag"
-                self.assertEqual(flag.exists(), expected == "LONG")
+                long_flag = self.work / "results/reference/.long_contig.flag"
+                short_flag = self.work / "results/reference/.short_contig.flag"
+                self.assertEqual(long_flag.exists(), expected == "LONG")
+                self.assertEqual(short_flag.exists(), expected == "SHORT")
                 self.assertIn(f"max_contig_length={length}", (self.work / log).read_text())
 
     def test_auto_uses_max_contig_across_fai(self):
@@ -160,6 +162,8 @@ class ResolveLongContigModeTest(RuleCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual((self.work / outs[0]).read_text().strip(), "LONG")
+        self.assertTrue((self.work / "results/reference/.long_contig.flag").exists())
+        self.assertFalse((self.work / "results/reference/.short_contig.flag").exists())
         self.assertIn("max_contig_length=600000000", (self.work / log).read_text())
 
     def test_true_forces_long_regardless_of_fai(self):
@@ -167,20 +171,24 @@ class ResolveLongContigModeTest(RuleCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual((self.work / outs[0]).read_text().strip(), "LONG")
         self.assertTrue((self.work / "results/reference/.long_contig.flag").exists())
+        self.assertFalse((self.work / "results/reference/.short_contig.flag").exists())
         self.assertIn("mode=explicit-true", (self.work / log).read_text())
 
     def test_false_and_invalid_values_fail_fast_and_clear_stale(self):
         for mode in ("false", "foo", "TRUE", "True", "0", ""):
             with self.subTest(mode=mode):
                 flag = self.work / "results/reference/.long_contig.flag"
+                short_flag = self.work / "results/reference/.short_contig.flag"
                 flag.parent.mkdir(parents=True, exist_ok=True)
                 flag.write_text("stale")
+                short_flag.write_text("stale")
                 out = self.work / "results/reference/my_organism.contig_mode.txt"
                 out.write_text("STALE")
                 proc, outs, log, _shell, _env = self.run_resolve(mode)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertIn("long_contig_mode", proc.stderr + (self.work / log).read_text())
                 self.assertFalse(flag.exists())
+                self.assertFalse(short_flag.exists())
                 self.assertFalse(out.exists())
 
     def test_malformed_or_missing_fai_fails(self):
@@ -243,6 +251,19 @@ class BwaMemTest(RuleCase):
                 proc, outs, _log, _shell, _env = self.run_bwa(extra_env=extra, stale=True)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse((self.work / outs[0]).exists())
+
+    def test_bwa_complete_valid_stream_then_failure_needs_pipefail(self):
+        # bwa emits a full valid @HD/@SQ/@RG header + read, then exits 1.
+        # Only pipefail makes the pipeline fail; without it samtools sort
+        # succeeds and every output check would pass.
+        proc, outs, _log, shell, _env = self.run_bwa(
+            extra_env={"STUB_BWA_FULL_THEN_FAIL": "1"}, stale=True
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+        bwa_calls = H.stub_invocations(self.tmp, "bwa")
+        self.assertEqual(len(bwa_calls), 1)
+        self.assertTrue(shell.lstrip().startswith("set -euo pipefail"))
 
     def test_samtools_failure_and_empty_output_fail_closed(self):
         cases = [

@@ -7,9 +7,9 @@ OXO=${OXO:-oxo-flow}
 export OXO
 
 echo "==> guard: no container directives in tracked *.oxoflow (all rules run on conda/pixi)"
-# Scope to tracked workflow files: CI clones the engine under oxo-flow-src/
-# inside the repo root and its templates legitimately contain container
-# directives; untracked files must not trip this guard.
+# Scope to tracked workflow files: local checkouts or engine builds under the
+# repo root can contain templates with container directives; untracked files
+# must not trip this guard. CI uses only the tracked workflow.
 workflow_files=$(git ls-files '*.oxoflow')
 if [ -z "$workflow_files" ]; then
   echo "guard: no tracked *.oxoflow files found (run from the repository checkout)"
@@ -290,7 +290,7 @@ python3 -B test/test_scripts_misc.py
 echo "==> dry-run plan gates (long-contig modes, library fan-out, flags, input types)"
 python3 -B test/test_plans.py
 
-echo "==> mutation sensitivity checks (14 revert cases)"
+echo "==> mutation sensitivity checks (21 revert cases)"
 python3 -B test/test_mutations.py
 
 echo "PASS"
