@@ -193,9 +193,12 @@ PR #234, post-v0.16.0); CI installs the pinned v0.36.1 release asset.
 ### Branch toggles
 
 Every upstream branch is gated by a config key, all defaulting to the same
-values as upstream's default config — with the port's documented deviation
+values as upstream's default config — with the port's documented deviations
 that `mark_duplicates` and `joint_genotyping` default OFF so the default plan
-runs the same 12 rules the port has always run (upstream defaults: both ON).
+runs the same 12 rules the port has always run (upstream defaults: both ON),
+and that `long_contig_mode` defaults to `false` with `auto` rejected
+(deviation 13; upstream auto-detects from the `.fai` at runtime, which is
+unsafe on engine 0.36.1's cluster plan-time `when` evaluation).
 
 | config key | default | activates |
 |---|---|---|
