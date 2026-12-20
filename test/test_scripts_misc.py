@@ -236,6 +236,42 @@ class MapfileAndMetricsScriptsTest(unittest.TestCase):
             self.assertEqual(by_sample["sample1"][4:], ["100", "98.00", "2", "2.00", "96.00", "10.50", "900"])
             self.assertEqual(by_sample["sample2"][1:4], ["NA", "NA", "NA"])
             self.assertEqual(by_sample["sample2"][8], "NA")
+            # collect_fastp_stats must reject an empty input list rather than
+            # silently emitting a zero-read JSON.
+            p = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "collect_fastp_stats.py"),
+                 str(sample_json)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p.returncode, 0)
+
+
+class LibraryAccessionSelectionTest(unittest.TestCase):
+    SCRIPT = ROOT / "scripts" / "select_library_accession.sh"
+
+    def run_select(self, library_ids, accessions, library):
+        return subprocess.run(
+            ["bash", str(self.SCRIPT), library_ids, accessions, library],
+            capture_output=True, text=True,
+        )
+
+    def test_selects_per_library_accession_and_rejects_mismatches(self):
+        p = self.run_select("u1,u2", "SRR111,SRR222", "u1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "SRR111")
+        p = self.run_select("u1,u2", "SRR111,SRR222", "u2")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "SRR222")
+        p = self.run_select("u1", "SRR111", "u1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "SRR111")
+        for args in (("u1,u2", "SRR111", "u1"),
+                     ("u1,u2", "SRR111,SRR222", "u3"),
+                     ("", "SRR111", "u1")):
+            with self.subTest(args=args):
+                p = self.run_select(*args)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("ERROR:", p.stderr)
 
 
 if __name__ == "__main__":

@@ -66,6 +66,13 @@ class PlanCase(unittest.TestCase):
             return None
         return json.loads(proc.stdout)
 
+    def run_plan_text(self, overrides=(), workflow="main.oxoflow",
+                      samples="first:2"):
+        cmd = [self.oxo, "dry-run", "--workdir", str(self.tmp),
+               "--samples", samples, str(self.tmp / workflow)]
+        cmd += list(overrides)
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+
     @staticmethod
     def status_map(data):
         return {entry["name"]: entry["status"] for entry in data["plan"]}
@@ -221,6 +228,19 @@ class PlanGatesTest(PlanCase):
         )
         self.assert_run(data, "glnexus_joint")
         self.assert_skip(data, "joint_genomics_db_import")
+        glnexus = next(e for e in data["plan"] if rule_base(e["name"]) == "glnexus_joint")
+        self.assertIn("results/gvcfs/sample1.g.vcf.gz", glnexus["command"])
+        self.assertNotIn("sample1.g.vcf.gz.tbi", glnexus["command"])
+        data = self.run_plan(
+            ["variant_tool=deepvariant", "joint_genotyping_enabled=true",
+             "long_contig_mode=true"],
+            samples="first:1",
+        )
+        self.assert_run(data, "glnexus_joint_long")
+        glnexus_long = next(e for e in data["plan"]
+                            if rule_base(e["name"]) == "glnexus_joint_long")
+        self.assertIn("results/gvcfs/sample1.g.vcf.gz", glnexus_long["command"])
+        self.assertNotIn("sample1.g.vcf.gz.csi", glnexus_long["command"])
 
         data = self.run_plan(["intervals_enabled=true"], samples="first:1")
         for rule in ("picard_intervals", "filter_picard_intervals",
@@ -732,6 +752,114 @@ class MultiLibraryPlanTest(PlanCase):
         self.assertTrue(all("LB:sample1" not in cmd for cmd in commands))
         names = {e["name"] for e in data["plan"]}
         self.assertTrue(any("_library_u2_" in name for name in names))
+
+    def test_per_library_fastp_sources_and_single_instance_aggregates(self):
+        data = self.run_plan(["library_ids=u1,u2"], samples="first:1")
+        fastp = [e for e in data["plan"] if rule_base(e["name"]) == "fastp"]
+        self.assertEqual(len(fastp), 2)
+        cmd_by_lib = {("u1" if "_u1_" in e["name"] else "u2"): e["command"]
+                      for e in fastp}
+        self.assertEqual(set(cmd_by_lib), {"u1", "u2"})
+        self.assertIn('raw/sample1_u1_1.fastq.gz', cmd_by_lib["u1"])
+        self.assertIn('raw/sample1_u2_1.fastq.gz', cmd_by_lib["u2"])
+        self.assertIn("library_ids has one entry", cmd_by_lib["u1"])
+        for base in ("merge_library_level_bams", "collect_fastp_stats"):
+            hits = [e for e in data["plan"] if rule_base(e["name"]) == base]
+            self.assertEqual(len(hits), 1, f"{base} should have one per-sample instance: {hits}")
+        self.assertEqual([e for e in data["plan"]
+                          if rule_base(e["name"]) == "merge_dedup_libraries"], [])
+        merge = next(e for e in data["plan"]
+                     if rule_base(e["name"]) == "merge_library_level_bams")
+        for lib in ("u1", "u2"):
+            self.assertIn(f"results/bams/library/sample1/sample1/{lib}.bam",
+                          merge["command"])
+        collect = next(e for e in data["plan"]
+                       if rule_base(e["name"]) == "collect_fastp_stats")
+        self.assertIn("results/fastp/sample1/sample1/u1.json", collect["inputs"])
+        self.assertIn("results/fastp/sample1/sample1/u2.json", collect["inputs"])
+
+        markdup = self.run_plan(["library_ids=u1,u2", "mark_duplicates=true"],
+                                samples="first:1")
+        dedup = [e for e in markdup["plan"]
+                 if rule_base(e["name"]) == "merge_dedup_libraries"]
+        self.assertEqual(len(dedup), 1, dedup)
+        for lib in ("u1", "u2"):
+            self.assertIn(f"results/bams/library_markdup/sample1/sample1/{lib}.bam",
+                          dedup[0]["command"])
+
+        proc = self.run_plan_text(["library_ids=u1,u2"], samples="first:1")
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        for line in (proc.stdout + proc.stderr).splitlines():
+            if "SCI-AGG-RACE" in line:
+                for base in ("merge_library_level_bams", "merge_dedup_libraries",
+                             "collect_fastp_stats", "combine_qc_metrics"):
+                    self.assertNotIn(base, line)
+
+    def test_multi_library_srr_uses_one_accession_per_library(self):
+        srr = '''[[sample_groups]]
+name = "srr"
+samples = ["s1"]
+metadata = { input_type = "srr", accession = "SRR111,SRR222" }'''
+        wf = self.custom_workflow("srr-multi.oxoflow", SAMPLE_BLOCK, srr)
+        data = self.run_plan(["library_ids=u1,u2"], workflow=wf, samples="first:1")
+        downloads = [e for e in data["plan"] if rule_base(e["name"]) == "download_sra"]
+        self.assertEqual(len(downloads), 2)
+        commands = [e["command"] for e in downloads]
+        self.assertTrue(any('select_library_accession.sh "u1,u2" "SRR111,SRR222" "u1"' in c
+                            for c in commands))
+        self.assertTrue(any('select_library_accession.sh "u1,u2" "SRR111,SRR222" "u2"' in c
+                            for c in commands))
+        outs = [o for e in downloads for o in e["outputs"]]
+        self.assertIn("results/fastqs/s1/s1/u1/u1_1.fastq.gz", outs)
+        self.assertIn("results/fastqs/s1/s1/u2/u2_1.fastq.gz", outs)
+        self.assertFalse(any("SRR111,SRR222" in o for o in outs))
+        fastp_srr = [e for e in data["plan"] if rule_base(e["name"]) == "fastp_srr"]
+        self.assertEqual(len(fastp_srr), 2)
+        for lib in ("u1", "u2"):
+            matching = [e for e in fastp_srr if f"_library_{lib}_" in e["name"]]
+            self.assertEqual(len(matching), 1, fastp_srr)
+            cmd = matching[0]["command"]
+            self.assertIn(f"results/fastqs/s1/s1/{lib}/{lib}_1.fastq.gz", cmd)
+            self.assertIn(f"results/filtered_fastqs/s1/s1/{lib}_1.fastq.gz", cmd)
+
+
+class BcftoolsSelectionPlanTest(PlanCase):
+    def test_bcftools_final_bam_uses_per_sample_metadata_route(self):
+        wf = self.custom_workflow(
+            "bcftools-meta.oxoflow",
+            '[workflow]\nname = "snparcher"',
+            '[workflow]\nname = "snparcher"\nmetadata_file = "samples.tsv"',
+        )
+        self.write("samples.tsv", "sample\tmark_duplicates\nsample1\ttrue\nsample2\tfalse\n")
+        data = self.run_plan(["variant_tool=bcftools"], workflow=wf, samples="first:2")
+        selects = [e for e in data["plan"]
+                   if rule_base(e["name"]) == "bcftools_final_bam"]
+        self.assertEqual(len(selects), 2, selects)
+        by_sample = {"sample1" if "sample1" in e["name"] else "sample2": e
+                     for e in selects}
+        self.assertIn('META_MD="true"', by_sample["sample1"]["command"])
+        self.assertIn('SRC="results/bams/markdup/sample1.bam"',
+                      by_sample["sample1"]["command"])
+        self.assertIn('META_MD="false"', by_sample["sample2"]["command"])
+        self.assertIn('SRC="results/bams/merged/sample2.bam"',
+                      by_sample["sample2"]["command"])
+
+
+class CallableCohortPlanTest(PlanCase):
+    def test_clam_collect_is_one_cohort_instance_over_all_samples(self):
+        data = self.run_plan(["callable_sites_enabled=true"], samples="first:3")
+        clam = [e for e in data["plan"] if rule_base(e["name"]) == "clam_collect"]
+        self.assertEqual([e["name"] for e in clam], ["clam_collect"])
+        cmd = clam[0]["command"]
+        for sample in ("sample1", "sample2", "sample3"):
+            self.assertIn(f"results/callable_sites/depths/{sample}.per-base.d4", cmd)
+        self.assertIn("LC_ALL=C sort", cmd)
+        self.assertNotIn("depths/{sample}", cmd)
+        proc = self.run_plan_text(["callable_sites_enabled=true"], samples="first:3")
+        self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+        for line in (proc.stdout + proc.stderr).splitlines():
+            if "SCI-AGG-RACE" in line:
+                self.assertNotIn("clam_collect", line)
 
 
 class InputTypePlanTest(PlanCase):

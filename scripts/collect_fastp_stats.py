@@ -12,9 +12,9 @@ import sys
 
 
 def main(argv):
-    if len(argv) < 2:
+    if len(argv) < 3:
         raise SystemExit(f"usage: {argv[0]} <input.json>... <output.json>")
-    input_files = argv[1:-1]
+    input_files = sorted(argv[1:-1])
     output_file = argv[-1]
 
     unfiltered = 0

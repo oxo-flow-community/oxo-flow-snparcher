@@ -25,7 +25,8 @@ TOOLS = [
     "awk_tool_unused", "bcftools", "bwa", "samtools", "sambamba", "fastp",
     "gatk", "bedtools", "bgzip", "gunzip", "glnexus_cli", "tabix", "plink",
     "plink2", "admixture", "Rscript", "clam", "genmap", "mosdepth",
-    "run_deepvariant", "vcftools", "picard",
+    "run_deepvariant", "vcftools", "picard", "prefetch", "ffq", "jq",
+    "curl", "pigz",
 ]
 
 
@@ -58,7 +59,7 @@ def _fmt_bool(value):
 def expand_template(template, cfg, sample="sample1", library="u1", threads=1,
                     accession="SRR000001", bam_path="input.bam",
                     gvcf_path="input.g.vcf.gz", meta=None, region="L000000",
-                    db_interval="0000", interval="0000"):
+                    db_interval="0000", interval="0000", input_type="fastq"):
     meta = meta or {}
 
     def repl(match):
@@ -68,6 +69,8 @@ def expand_template(template, cfg, sample="sample1", library="u1", threads=1,
             return _fmt_bool(cfg[key])
         if token.startswith("meta."):
             return str(meta.get(token[len("meta."):], ""))
+        if token == "wildcard.input_type":
+            return input_type
         return {
             "sample": sample,
             "library": library,
@@ -87,7 +90,8 @@ def expand_template(template, cfg, sample="sample1", library="u1", threads=1,
 def render_rule(name, *, config=None, sample="sample1", library="u1",
                 threads=1, outputs=None, inputs=None, log=None, meta=None,
                 region="L000000", db_interval="0000", interval="0000",
-                accession="SRR000001", bam_path="input.bam", gvcf_path="input.g.vcf.gz"):
+                accession="SRR000001", bam_path="input.bam", gvcf_path="input.g.vcf.gz",
+                input_type="fastq"):
     rule = rules_by_name()[name]
     cfg = config_defaults()
     if config:
@@ -96,19 +100,21 @@ def render_rule(name, *, config=None, sample="sample1", library="u1",
     if inputs is None:
         inputs = [
             expand_template(p, cfg, sample, library, threads, accession,
-                            bam_path, gvcf_path, meta, region, db_interval, interval)
+                            bam_path, gvcf_path, meta, region, db_interval, interval,
+                            input_type=input_type)
             for p in rule.get("input", [])
         ]
     if outputs is None:
         outputs = [
             expand_template(p, cfg, sample, library, threads, accession,
-                            bam_path, gvcf_path, meta, region, db_interval, interval)
+                            bam_path, gvcf_path, meta, region, db_interval, interval,
+                            input_type=input_type)
             for p in rule.get("output", [])
         ]
     if log is None:
         log = expand_template(rule.get("log", ""), cfg, sample, library, threads,
                               accession, bam_path, gvcf_path, meta, region,
-                              db_interval, interval)
+                              db_interval, interval, input_type=input_type)
     shell = rule.get("shell", "")
     if log:
         shell = shell.replace("{log}", log)
@@ -117,7 +123,8 @@ def render_rule(name, *, config=None, sample="sample1", library="u1",
     shell = re.sub(r"\{input\[(\d+)\]\}", lambda m: inputs[int(m.group(1))], shell)
     shell = re.sub(r"\{output\[(\d+)\]\}", lambda m: outputs[int(m.group(1))], shell)
     shell = expand_template(shell, cfg, sample, library, threads, accession,
-                            bam_path, gvcf_path, meta, region, db_interval, interval)
+                            bam_path, gvcf_path, meta, region, db_interval, interval,
+                            input_type=input_type)
     return shell, inputs, outputs, log
 
 

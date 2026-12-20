@@ -296,7 +296,7 @@ python3 -B test/test_plans.py
 echo "==> cluster-path mock-SLURM parity (long-contig twins, intervals)"
 python3 -B test/test_cluster_parity.py
 
-echo "==> mutation sensitivity checks (27 revert cases)"
+echo "==> mutation sensitivity checks (43 revert cases)"
 python3 -B test/test_mutations.py
 
 echo "PASS"

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Executed boundary-stub tests for the core fixed rule shells."""
 import gzip
+import json
 import os
 import subprocess
 import sys
@@ -36,7 +37,7 @@ class RuleCase(unittest.TestCase):
 
     def run_rule(self, name, *, config=None, files=None, extra_env=None,
                  sample="sample1", library="u1", outputs=None, inputs=None,
-                 meta=None):
+                 meta=None, input_type="fastq", accession="SRR000001"):
         log_dir = self.tmp / "stub_log"
         if log_dir.exists():
             for p in log_dir.glob("*.jsonl"):
@@ -49,7 +50,8 @@ class RuleCase(unittest.TestCase):
                     self.write(rel, content)
         shell, ins, outs, log = H.render_rule(
             name, config=config, sample=sample, library=library,
-            outputs=outputs, inputs=inputs, meta=meta,
+            outputs=outputs, inputs=inputs, meta=meta, input_type=input_type,
+            accession=accession,
         )
         H.ensure_parents(self.work, outs + ([log] if log else []))
         env = dict(self.env)
@@ -275,6 +277,140 @@ class BwaMemTest(RuleCase):
                 proc, outs, _log, _shell, _env = self.run_bwa(extra_env=extra, stale=True)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse((self.work / outs[0]).exists())
+
+
+class FastpMultiLibraryTest(RuleCase):
+    def write_fastq(self, rel, tag, reads=1):
+        lines = []
+        for i in range(reads):
+            lines += [f"@{tag}.{i}", "ACGT", "+", "IIII"]
+        path = self.work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wt") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+    def test_multi_library_uses_distinct_per_library_reads(self):
+        # Two libraries in one sample: each fastp instance must consume its
+        # own raw/<sample>_<library> pair, even when the legacy per-sample
+        # files also exist. Distinct read counts propagate to the JSONs.
+        self.write_fastq("raw/sample1_u1_1.fastq.gz", "u1-R1", 1)
+        self.write_fastq("raw/sample1_u1_2.fastq.gz", "u1-R2", 1)
+        self.write_fastq("raw/sample1_u2_1.fastq.gz", "u2-R1", 2)
+        self.write_fastq("raw/sample1_u2_2.fastq.gz", "u2-R2", 2)
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 9)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 9)
+        cfg = {"library_ids": "u1,u2"}
+        proc1, outs1, _log1, _shell1, _env1 = self.run_rule(
+            "fastp", config=cfg, library="u1")
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        ctx_u1 = self.work / outs1[0]
+        argv1 = H.stub_invocations(self.tmp, "fastp")[-1]["argv"]
+        self.assertEqual(argv1[argv1.index("--in1") + 1],
+                         "raw/sample1_u1_1.fastq.gz")
+        proc2, outs2, _log2, _shell2, _env2 = self.run_rule(
+            "fastp", config=cfg, library="u2")
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        argv2 = H.stub_invocations(self.tmp, "fastp")[-1]["argv"]
+        self.assertEqual(argv2[argv2.index("--in1") + 1],
+                         "raw/sample1_u2_1.fastq.gz")
+        ctx_u2 = self.work / outs2[0]
+        with gzip.open(ctx_u1, "rt") as handle:
+            text1 = handle.read()
+        with gzip.open(ctx_u2, "rt") as handle:
+            text2 = handle.read()
+        self.assertIn("@u1-R1.0", text1)
+        self.assertIn("@u2-R1.0", text2)
+        self.assertNotIn("legacy", text1 + text2)
+        self.assertEqual(json.loads((self.work / outs1[2]).read_text())
+                         ["summary"]["after_filtering"]["total_reads"], 1)
+        self.assertEqual(json.loads((self.work / outs2[2]).read_text())
+                         ["summary"]["after_filtering"]["total_reads"], 2)
+
+    def test_single_library_legacy_path_still_works(self):
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 1)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 1)
+        proc, outs, _log, _shell, _env = self.run_rule("fastp")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        argv = H.stub_invocations(self.tmp, "fastp")[-1]["argv"]
+        self.assertEqual(argv[argv.index("--in1") + 1], "raw/sample1_1.fastq.gz")
+        self.assertTrue((self.work / outs[0]).is_file())
+
+    def test_multi_library_legacy_pair_fails_closed_no_duplicate_reads(self):
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 1)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 1)
+        cfg = {"library_ids": "u1,u2"}
+        proc, outs, log, shell, _env = self.run_rule(
+            "fastp", config=cfg, library="u2")
+        self.assertNotEqual(proc.returncode, 0)
+        text = proc.stderr + (self.work / log).read_text()
+        self.assertIn("no complete FASTQ pair", text)
+        self.assertIn("library_ids has one entry", text)
+        self.assertIn("raw/sample1_u2_1.fastq.gz", shell)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertFalse(H.stub_invocations(self.tmp, "fastp"))
+
+    def test_missing_mate_stale_cleanup_and_no_output_fail_closed(self):
+        self.write_fastq("raw/sample1_u1_1.fastq.gz", "u1-R1", 1)
+        stale = self.work / "results/filtered_fastqs/sample1/sample1/u1_1.fastq.gz"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, _log, _shell, _env = self.run_rule("fastp", library="u1")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertFalse(stale.exists())
+        self.write_fastq("raw/sample1_u1_2.fastq.gz", "u1-R2", 1)
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "fastp", library="u1", extra_env={"STUB_FASTP_NO_OUTPUT": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("did not produce non-empty output", proc.stderr)
+        for rel in outs:
+            self.assertFalse((self.work / rel).exists())
+
+
+class DownloadSraMultiLibraryTest(RuleCase):
+    def run_sra(self, library, accession, config=None, extra_env=None):
+        env = {"STUB_FAIL": "prefetch"}
+        if extra_env:
+            env.update(extra_env)
+        return self.run_rule(
+            "download_sra", library=library, accession=accession,
+            config=config or {"library_ids": "u1,u2"}, extra_env=env,
+        )
+
+    def test_each_library_downloads_its_own_accession_and_output_path(self):
+        proc1, outs1, log1, _shell1, _env1 = self.run_sra("u1", "SRR111,SRR222")
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        self.assertTrue((self.work / outs1[0]).is_file())
+        self.assertTrue((self.work / outs1[1]).is_file())
+        self.assertIn("accession=SRR111 library=u1", (self.work / log1).read_text())
+        with gzip.open(self.work / outs1[0], "rt") as handle:
+            text1 = handle.read()
+        self.assertIn("@SRR111_1.fastq.gz", text1)
+        calls1 = H.stub_invocations(self.tmp, "ffq")
+        self.assertEqual([c["argv"][-1] for c in calls1], ["SRR111"])
+
+        proc2, outs2, log2, _shell2, _env2 = self.run_sra("u2", "SRR111,SRR222")
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        self.assertIn("accession=SRR222 library=u2", (self.work / log2).read_text())
+        with gzip.open(self.work / outs2[0], "rt") as handle:
+            text2 = handle.read()
+        self.assertIn("@SRR222_1.fastq.gz", text2)
+        self.assertNotEqual(outs1[0], outs2[0])
+        self.assertNotEqual(text1, text2)
+        calls2 = H.stub_invocations(self.tmp, "ffq")
+        self.assertEqual([c["argv"][-1] for c in calls2], ["SRR222"])
+
+    def test_accession_count_mismatch_fails_closed_and_clears_stale(self):
+        stale = self.work / "results/fastqs/sample1/sample1/u1/u1_1.fastq.gz"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, log, _shell, _env = self.run_sra("u1", "SRR111")
+        self.assertNotEqual(proc.returncode, 0)
+        text = proc.stderr + (self.work / log).read_text()
+        self.assertIn("could not resolve accession", text)
+        self.assertIn("provide one accession per library", text)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertFalse(H.stub_invocations(self.tmp, "ffq"))
 
 
 class MarkdupLibraryTest(RuleCase):

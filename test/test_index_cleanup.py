@@ -94,10 +94,17 @@ class IndexCleanupTest(RuleCase):
                         files[path] = "dummy"
                 files["results/bams/merged/sample1.bam"] = "dummy"
                 files["results/bams/merged/sample1.bam.csi"] = "dummy"
+                files["results/bcftools/final/sample1.bam"] = "dummy"
+                files["results/bcftools/final/sample1.bam.csi"] = "dummy"
+                files["results/gvcfs/sample1.g.vcf.gz"] = "dummy"
                 files.setdefault("results/reference/my_organism.fa.gz.fai",
                                  "chr1\t1000\t6\t60\t61\n")
+                explicit_inputs = None
+                if name.startswith("glnexus_joint"):
+                    explicit_inputs = ["results/gvcfs/sample1.g.vcf.gz"]
                 proc, outs, _log_path, _shell2, _env = self.run_rule(
                     name, files=files, config={"samples_list": "sample1"},
+                    inputs=explicit_inputs,
                     extra_env={"STUB_QUERY_LINES": "2",
                                "STUB_BCFTOOLS_QUERY_LINES": "2"},
                 )

@@ -265,6 +265,17 @@ class CallableBedPipelinesTest(RuleCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.work / outs[0]).exists())
+        stale = self.work / outs[0]
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, log, _shell, _env = self.run_rule(
+            "mappability_bed", files=files,
+            config={"callable_sites_min_score": "1", "callable_sites_merge_distance": "100"},
+            extra_env={"STUB_BEDTOOLS_EMPTY": "1"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("empty BED", proc.stderr + (self.work / log).read_text())
+        self.assertFalse((self.work / outs[0]).exists())
 
     def test_callable_sites_bed_success_and_failure(self):
         files = {
@@ -280,6 +291,322 @@ class CallableBedPipelinesTest(RuleCase):
         )
         self.assertNotEqual(proc.returncode, 0)
         self.assertFalse((self.work / outs[0]).exists())
+        stale = self.work / outs[0]
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, log, _shell, _env = self.run_rule(
+            "callable_sites_bed", files=files,
+            extra_env={"STUB_BEDTOOLS_EMPTY": "1"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("empty BED", proc.stderr + (self.work / log).read_text())
+        self.assertFalse((self.work / outs[0]).exists())
+
+
+class ClamCollectTest(RuleCase):
+    INPUTS = [
+        "results/callable_sites/depths/sample2.per-base.d4",
+        "results/callable_sites/depths/sample1.per-base.d4",
+    ]
+
+    def test_gathers_every_sample_deterministically_and_clears_stale(self):
+        files = {p: "d4\n" for p in self.INPUTS}
+        out = self.work / "results/callable_sites/depths.zarr"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "stale_marker").write_text("STALE")
+        proc, outs, _log, shell, _env = self.run_rule(
+            "clam_collect", files=files, inputs=self.INPUTS,
+            config={"callable_sites_enabled": "true"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        marker = self.work / outs[0] / "stub_zarr_marker"
+        self.assertTrue(marker.is_file())
+        lines = marker.read_text().splitlines()
+        self.assertEqual(lines[0], "sample_name\tfile_path")
+        self.assertTrue(lines[1].startswith("sample1\t"))
+        self.assertTrue(lines[2].startswith("sample2\t"))
+        self.assertIn("results/callable_sites/depths/sample1.per-base.d4", lines[1])
+        self.assertIn("results/callable_sites/depths/sample2.per-base.d4", lines[2])
+        self.assertFalse((out / "stale_marker").exists())
+        self.assertIn("LC_ALL=C sort", shell)
+
+    def test_empty_or_missing_store_fails_closed(self):
+        files = {p: "d4\n" for p in self.INPUTS}
+        out = self.work / "results/callable_sites/depths.zarr"
+        for env in ({"STUB_CLAM_EMPTY": "1"},
+                    {"STUB_CLAM_NO_OUTPUT": "1"},
+                    {"STUB_CLAM_PARTIAL_FAIL": "1"},
+                    {"STUB_FAIL": "clam:collect"}):
+            with self.subTest(env=env):
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "stale_marker").write_text("STALE")
+                proc, outs, log, _shell, _env = self.run_rule(
+                    "clam_collect", files=files, inputs=self.INPUTS,
+                    config={"callable_sites_enabled": "true"}, extra_env=env,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.work / outs[0]).exists())
+        proc, outs, log, _shell, _env = self.run_rule(
+            "clam_collect", files=files, inputs=[],
+            config={"callable_sites_enabled": "true"},
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("no per-sample depth files", proc.stderr + (self.work / log).read_text())
+        self.assertFalse((self.work / outs[0]).exists())
+
+    def test_clam_loci_accepts_real_store_and_rejects_empty(self):
+        files = {
+            "results/callable_sites/depths.zarr/stub_zarr_marker": "stub\n",
+            "results/callable_sites/coverage_thresholds.tsv":
+                "min_sample_depth\t1\nclam_min_proportion\t0.25\nclam_max_mean_depth\tauto\n",
+        }
+        inputs = ["results/callable_sites/depths.zarr",
+                  "results/callable_sites/coverage_thresholds.tsv"]
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "clam_loci", files=files, inputs=inputs,
+            config={"callable_sites_enabled": "true"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((self.work / outs[0] / "stub_zarr_marker").is_file())
+        for env in ({"STUB_CLAM_EMPTY": "1"},
+                    {"STUB_CLAM_PARTIAL_FAIL": "1"}):
+            with self.subTest(env=env):
+                proc, outs, log, _shell, _env = self.run_rule(
+                    "clam_loci", files=files, inputs=inputs,
+                    config={"callable_sites_enabled": "true"},
+                    extra_env=env,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.work / outs[0]).exists())
+                if env.get("STUB_CLAM_EMPTY"):
+                    self.assertIn("no non-empty Zarr store",
+                                  proc.stderr + (self.work / log).read_text())
+
+
+class GenmapIndexTest(RuleCase):
+    REF = "results/reference/my_organism.fa.gz"
+
+    def write_ref(self):
+        path = self.work / self.REF
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wt") as handle:
+            handle.write(">chr1\nACGTACGT\n")
+
+    def test_private_tmpdir_scratch_stale_clear_and_nonempty_index(self):
+        self.write_ref()
+        out = self.work / "results/callable_sites/genmap_index"
+        out.mkdir(parents=True, exist_ok=True)
+        (out / "stale_marker").write_text("STALE")
+        proc, outs, _log, shell, _env = self.run_rule("genmap_index")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((self.work / outs[0] / "index_marker").is_file())
+        self.assertFalse((out / "stale_marker").exists())
+        self.assertIn('${TMPDIR:-/tmp}/genmap_index_XXXXXX', shell)
+        self.assertNotIn("results/callable_sites/genmap_index_work", shell)
+        self.assertIn('rm -rf "results/callable_sites/genmap_index"', shell)
+
+    def test_failure_empty_and_missing_index_fail_closed(self):
+        self.write_ref()
+        out = self.work / "results/callable_sites/genmap_index"
+        for env in ({"STUB_FAIL": "genmap:index"},
+                    {"STUB_GENMAP_EMPTY": "1"},
+                    {"STUB_GENMAP_NO_OUTPUT": "1"},
+                    {"STUB_GENMAP_PARTIAL_FAIL": "1"}):
+            with self.subTest(env=env):
+                out.mkdir(parents=True, exist_ok=True)
+                (out / "stale_marker").write_text("STALE")
+                proc, outs, log, _shell, _env = self.run_rule(
+                    "genmap_index", extra_env=env)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.work / outs[0]).exists())
+                if env.get("STUB_GENMAP_EMPTY"):
+                    self.assertIn("no non-empty index", proc.stderr + (self.work / log).read_text())
+
+
+class GlnexusJointTest(RuleCase):
+    SHORT = "glnexus_joint"
+    LONG = "glnexus_joint_long"
+
+    def test_glnexus_receives_only_gvcfs_not_indexes(self):
+        short_inputs = [
+            "results/gvcfs/sample1.g.vcf.gz",
+            "results/gvcfs/sample1.g.vcf.gz.tbi",
+            "results/gvcfs/sample2.g.vcf.gz",
+            "results/gvcfs/sample2.g.vcf.gz.tbi",
+        ]
+        proc, outs, log, _shell, _env = self.run_rule(
+            self.SHORT, inputs=short_inputs,
+            config={"joint_genotyping_enabled": "true", "variant_tool": "deepvariant"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        argv = H.stub_invocations(self.tmp, "glnexus_cli")[-1]["argv"]
+        self.assertIn("results/gvcfs/sample1.g.vcf.gz", argv)
+        self.assertIn("results/gvcfs/sample2.g.vcf.gz", argv)
+        self.assertFalse(any(a.endswith(".tbi") or a.endswith(".csi") for a in argv))
+        self.assertIn("ignoring index input", (self.work / log).read_text())
+        for rel in outs:
+            self.assertTrue((self.work / rel).is_file(), rel)
+
+        long_inputs = [
+            "results/gvcfs/sample1.g.vcf.gz",
+            "results/gvcfs/sample1.g.vcf.gz.csi",
+        ]
+        proc, outs, log, _shell, _env = self.run_rule(
+            self.LONG, inputs=long_inputs,
+            config={"joint_genotyping_enabled": "true", "variant_tool": "deepvariant",
+                    "long_contig_mode": "true"},
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        argv = H.stub_invocations(self.tmp, "glnexus_cli")[-1]["argv"]
+        self.assertIn("results/gvcfs/sample1.g.vcf.gz", argv)
+        self.assertFalse(any(a.endswith(".csi") for a in argv))
+        for rel in outs:
+            self.assertTrue((self.work / rel).is_file(), rel)
+
+    def test_no_gvcfs_and_failure_fail_closed_clear_stale(self):
+        for rule in (self.SHORT, self.LONG):
+            with self.subTest(rule=rule):
+                proc, outs, log, _shell, _env = self.run_rule(
+                    rule, inputs=["results/gvcfs/sample1.g.vcf.gz.tbi"],
+                    config={"joint_genotyping_enabled": "true", "variant_tool": "deepvariant"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("no gVCF inputs", proc.stderr + (self.work / log).read_text())
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists())
+                for rel in outs:
+                    p = self.work / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("STALE")
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, inputs=["results/gvcfs/sample1.g.vcf.gz"],
+                    config={"joint_genotyping_enabled": "true", "variant_tool": "deepvariant"},
+                    extra_env={"STUB_FAIL": "glnexus_cli"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists())
+
+
+class BcftoolsFinalBamTest(RuleCase):
+    def run_select(self, *, config=None, meta=None, input_type="fastq",
+                   files=None, extra_env=None):
+        return self.run_rule(
+            "bcftools_final_bam", config=config, meta=meta,
+            input_type=input_type, files=files, extra_env=extra_env,
+        )
+
+    def test_config_and_metadata_select_branch_ignoring_stale_files(self):
+        bams = {
+            "results/bams/merged/sample1.bam": "MERGED\n",
+            "results/bams/merged/sample1.bam.csi": "MERGED-IDX\n",
+            "results/bams/markdup/sample1.bam": "MARKDUP\n",
+            "results/bams/markdup/sample1.bam.csi": "MARKDUP-IDX\n",
+            "results/bams/input/sample1.bam": "EXTERNAL\n",
+            "results/bams/input/sample1.bam.csi": "EXTERNAL-IDX\n",
+        }
+        cases = [
+            ({"mark_duplicates": "false"}, {}, "fastq", "MERGED"),
+            ({"mark_duplicates": "true"}, {}, "fastq", "MARKDUP"),
+            ({"mark_duplicates": "false"}, {"mark_duplicates": "true"}, "fastq", "MARKDUP"),
+            ({"mark_duplicates": "true"}, {"mark_duplicates": "false"}, "fastq", "MERGED"),
+            ({"mark_duplicates": "false"}, {}, "bam", "EXTERNAL"),
+        ]
+        for config, meta, input_type, expected in cases:
+            with self.subTest(config=config, meta=meta, input_type=input_type):
+                proc, outs, _log, _shell, _env = self.run_select(
+                    config=config, meta=meta, input_type=input_type, files=bams,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                out = self.work / outs[0]
+                self.assertTrue(out.is_file())
+                self.assertEqual(out.read_text(), expected + "\n")
+                self.assertEqual((self.work / outs[1]).read_text(), expected + "-IDX\n")
+
+    def test_selected_branch_missing_fails_closed_even_with_stale_other(self):
+        files = {
+            "results/bams/markdup/sample1.bam": "STALE MARKDUP\n",
+            "results/bams/markdup/sample1.bam.csi": "STALE MARKDUP-IDX\n",
+        }
+        stale = self.work / "results/bcftools/final/sample1.bam"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, log, _shell, _env = self.run_select(
+            config={"mark_duplicates": "false"}, files=files,
+        )
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("selected missing or empty BAM", proc.stderr + (self.work / log).read_text())
+        self.assertFalse((self.work / outs[0]).exists())
+
+
+class BcftoolsCallBranchesTest(RuleCase):
+    BASE = ["results/reference/my_organism.fa.gz.fai", "results/vcfs/regions/L000000.txt"]
+
+    def test_empty_bam_fails_closed_and_stale_outputs_cleared(self):
+        files = {self.BASE[0]: "chr1\t1000\t6\t60\t61\n", self.BASE[1]: "chr1\n"}
+        for rule in ("bcftools_call", "bcftools_call_long"):
+            with self.subTest(rule=rule):
+                stale = self.work / "results/vcfs/regions/L000000.vcf.gz"
+                stale.parent.mkdir(parents=True, exist_ok=True)
+                stale.write_text("STALE")
+                proc, outs, log, _shell, _env = self.run_rule(
+                    rule, files=files, inputs=self.BASE,
+                    config={"samples_list": "sample1"},
+                    extra_env={"STUB_BCFTOOLS_QUERY_LINES": "0"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("no final BAM found", proc.stderr + (self.work / log).read_text())
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists())
+
+    def test_success_uses_selected_final_bam_and_failure_clears(self):
+        files = {
+            self.BASE[0]: "chr1\t1000\t6\t60\t61\n",
+            self.BASE[1]: "chr1\n",
+            "results/bcftools/final/sample1.bam": "dummy-bam",
+            "results/bcftools/final/sample1.bam.csi": "dummy-csi",
+            # A stale markdup BAM must never be picked over the selected link.
+            "results/bams/markdup/sample1.bam": "STALE-MARKDUP",
+        }
+        for rule in ("bcftools_call", "bcftools_call_long"):
+            with self.subTest(rule=rule):
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, inputs=self.BASE,
+                    config={"samples_list": "sample1"},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                calls = H.stub_invocations(self.tmp, "bcftools")
+                mpileup = next(c["argv"] for c in calls if c["argv"][0] == "mpileup")
+                self.assertIn("results/bcftools/final/sample1.bam", mpileup)
+                self.assertNotIn("results/bams/markdup/sample1.bam", mpileup)
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, inputs=self.BASE,
+                    config={"samples_list": "sample1"},
+                    extra_env={"STUB_FAIL": "bcftools:call"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists())
+
+    def test_selected_bam_without_index_fails_closed(self):
+        files = {
+            self.BASE[0]: "chr1\t1000\t6\t60\t61\n",
+            self.BASE[1]: "chr1\n",
+            "results/bcftools/final/sample1.bam": "dummy-bam",
+        }
+        for rule in ("bcftools_call", "bcftools_call_long"):
+            with self.subTest(rule=rule):
+                proc, outs, log, _shell, _env = self.run_rule(
+                    rule, files=files, inputs=self.BASE,
+                    config={"samples_list": "sample1"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertIn("lacks its .csi index",
+                              proc.stderr + (self.work / log).read_text())
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists())
 
 
 class PostprocessVcfTest(RuleCase):
@@ -467,39 +794,6 @@ class GatkHcBranchesTest(RuleCase):
         self.assertEqual(argv[argv.index("-ploidy") + 1], "2")
         self.assertEqual(argv[argv.index("-L") + 1],
                          "results/intervals/gvcf/sample1/0000-scattered.interval_list")
-
-
-class BcftoolsCallBranchesTest(RuleCase):
-    BASE = ["results/reference/my_organism.fa.gz.fai", "results/vcfs/regions/L000000.txt"]
-
-    def test_empty_bam_branch_and_successful_region_call(self):
-        files = {self.BASE[0]: "chr1\t1000\t6\t60\t61\n", self.BASE[1]: "chr1\n"}
-        proc, outs, log, _shell, _env = self.run_rule(
-            "bcftools_call", files=files, inputs=self.BASE,
-            config={"samples_list": "sample1"},
-            extra_env={"STUB_BCFTOOLS_QUERY_LINES": "0"},
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        for rel in outs:
-            self.assertFalse((self.work / rel).exists())
-        self.assertIn("no final BAM found", (self.work / log).read_text())
-        files["results/bams/merged/sample1.bam"] = "dummy"
-        proc, outs, _log, _shell, _env = self.run_rule(
-            "bcftools_call", files=files, inputs=self.BASE,
-            config={"samples_list": "sample1"},
-        )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        for rel in outs:
-            self.assertTrue((self.work / rel).is_file(), rel)
-        proc, outs, _log, _shell, _env = self.run_rule(
-            "bcftools_call", files=files, inputs=self.BASE,
-            config={"samples_list": "sample1"},
-            extra_env={"STUB_FAIL": "bcftools:call"},
-        )
-        self.assertNotEqual(proc.returncode, 0)
-        for rel in outs:
-            self.assertFalse((self.work / rel).exists())
-
 
 
 class FilterPicardIntervalsTest(RuleCase):
