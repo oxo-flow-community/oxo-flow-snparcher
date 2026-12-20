@@ -25,8 +25,8 @@ TOOLS = [
     "awk_tool_unused", "bcftools", "bwa", "samtools", "sambamba", "fastp",
     "gatk", "bedtools", "bgzip", "gunzip", "glnexus_cli", "tabix", "plink",
     "plink2", "admixture", "Rscript", "clam", "genmap", "mosdepth",
-    "run_deepvariant", "vcftools", "picard", "prefetch", "ffq", "jq",
-    "curl", "pigz",
+    "run_deepvariant", "vcftools", "picard", "prefetch", "vdb-dump",
+    "sam-dump", "fasterq-dump", "ffq", "jq", "curl", "pigz",
 ]
 
 

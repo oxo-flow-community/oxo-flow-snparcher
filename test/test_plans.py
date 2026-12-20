@@ -862,6 +862,29 @@ class CallableCohortPlanTest(PlanCase):
                 self.assertNotIn("clam_collect", line)
 
 
+class GlnexusCohortPlanTest(PlanCase):
+    def test_glnexus_is_one_instance_with_no_agg_race_warning(self):
+        for overrides, rule in (
+            (["variant_tool=deepvariant", "joint_genotyping_enabled=true"],
+             "glnexus_joint"),
+            (["variant_tool=deepvariant", "joint_genotyping_enabled=true",
+              "long_contig_mode=true"], "glnexus_joint_long"),
+        ):
+            with self.subTest(rule=rule):
+                data = self.run_plan(overrides, samples="first:2")
+                hits = [e for e in data["plan"] if rule_base(e["name"]) == rule]
+                self.assertEqual(len(hits), 1, hits)
+                cmd = hits[0]["command"]
+                for sample in ("sample1", "sample2"):
+                    self.assertIn(f"results/gvcfs/{sample}.g.vcf.gz", cmd)
+                self.assertNotIn("results/gvcfs/{sample}", cmd)
+                proc = self.run_plan_text(overrides, samples="first:2")
+                self.assertEqual(proc.returncode, 0, proc.stderr[-2000:])
+                warnings = [line for line in (proc.stdout + proc.stderr).splitlines()
+                            if "SCI-AGG-RACE" in line and rule in line]
+                self.assertEqual(warnings, [], "\n".join(warnings))
+
+
 class InputTypePlanTest(PlanCase):
     def test_srr_bam_and_gvcf_branches(self):
         srr = '''[[sample_groups]]
@@ -915,6 +938,46 @@ metadata = { input_type = "gvcf", gvcf_path = "input.g.vcf.gz" }'''
                     if e["name"] == "parse_bam_stats_gv_g1"]
         if gv_parse:
             self.assertEqual(gv_parse[0]["status"], "skip")
+
+
+class CohortQcAndCallablePlanTest(PlanCase):
+    def _bam_workflow(self):
+        bam = '''[[sample_groups]]
+name = "ext"
+samples = ["b1"]
+metadata = { input_type = "bam", bam_path = "input.bam" }'''
+        return self.custom_workflow("bam-dev5.oxoflow", SAMPLE_BLOCK, bam)
+
+    def _gvcf_workflow(self):
+        gv = '''[[sample_groups]]
+name = "gv"
+samples = ["g1"]
+metadata = { input_type = "gvcf", gvcf_path = "input.g.vcf.gz" }'''
+        return self.custom_workflow("gvcf-dev5.oxoflow", SAMPLE_BLOCK, gv)
+
+    def test_bam_only_cohort_combines_bam_qc_and_callable_depths(self):
+        wf = self._bam_workflow()
+        data = self.run_plan(workflow=wf, samples="first:1")
+        combine = next(e for e in data["plan"]
+                       if rule_base(e["name"]) == "combine_qc_metrics")
+        self.assertEqual(combine["status"], "run")
+        self.assertEqual(combine["inputs"], ["results/qc_metrics/bam/b1.json"])
+        data = self.run_plan(["callable_sites_enabled=true"], workflow=wf,
+                             samples="first:1")
+        for rule in ("mosdepth_external", "clam_collect"):
+            self.assert_run(data, rule)
+        clam = next(e for e in data["plan"]
+                    if rule_base(e["name"]) == "clam_collect")
+        self.assertIn("results/callable_sites/depths/b1.per-base.d4",
+                      clam["command"])
+
+    def test_gvcf_only_cohort_fails_at_plan_expand(self):
+        wf = self._gvcf_workflow()
+        proc = self.run_plan_text(workflow=wf, samples="first:1")
+        self.assertNotEqual(proc.returncode, 0)
+        text = proc.stdout + proc.stderr
+        self.assertIn("zero concrete inputs", text)
+        self.assertIn("combine_qc_metrics", text)
 
 
 if __name__ == "__main__":

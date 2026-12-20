@@ -331,6 +331,41 @@ def cmd_samtools():
             out = files[0]
             files = files[1:]
         Path(out).write_text("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@RG\tID:stub\tSM:sample1\n")
+    elif sub == "collate":
+        sys.stdout.buffer.write(sys.stdin.buffer.read())
+    elif sub == "fastq":
+        out1 = opt("-1")
+        out2 = opt("-2")
+        out0 = opt("-0")
+        singleton_out = opt("-s")
+        r1, r2, unpaired, singleton = [], [], [], []
+        for line in sys.stdin.read().splitlines():
+            if not line or line.startswith("@"):
+                continue
+            fields = line.split("\t")
+            if len(fields) < 11:
+                continue
+            flag = int(fields[1])
+            if flag & 0x900:
+                continue
+            record = f"@{fields[0]}\n{fields[9]}\n+\n{fields[10]}\n"
+            if flag & 0x1:
+                if flag & 0x40:
+                    r1.append(record)
+                elif flag & 0x80:
+                    r2.append(record)
+                else:
+                    singleton.append(record)
+            else:
+                unpaired.append(record)
+        if out1 and r1:
+            write_output(out1, "".join(r1), compress=True)
+        if out2 and r2:
+            write_output(out2, "".join(r2), compress=True)
+        if out0 and unpaired:
+            write_output(out0, "".join(unpaired), compress=True)
+        if singleton_out and singleton:
+            write_output(singleton_out, "".join(singleton), compress=True)
     else:
         die(f"unsupported subcommand {sub}")
 
@@ -700,14 +735,89 @@ def cmd_genmap():
         (Path(out) / "index_marker").write_text("stub\n")
     elif sub == "map":
         prefix = opt("-O")
+        if prefix is None:
+            die("genmap map missing -O")
+        Path(prefix).parent.mkdir(parents=True, exist_ok=True)
+        if os.environ.get("STUB_GENMAP_MAP_NO_OUTPUT"):
+            return
+        if os.environ.get("STUB_GENMAP_MAP_PARTIAL_FAIL"):
+            Path(prefix + ".bedgraph").write_text("chr1\t0\t50\t0.5\npartial\n")
+            die("genmap injected partial map failure")
         Path(prefix + ".bedgraph").write_text("chr1\t0\t100\t1.0\n")
     else:
-        die("unsupported genmap subcommand")
+        die(f"unsupported genmap subcommand")
 
 
 def cmd_prefetch():
     fail_if_needed()
-    die("prefetch success path is not modeled by the stub; use STUB_FAIL=prefetch")
+    outdir = opt("-O", "--output-directory")
+    accessions = positionals({"-O", "--output-directory", "--max-size"})
+    if not outdir or not accessions:
+        die("prefetch missing -O or accession")
+    accession = accessions[-1]
+    if os.environ.get("STUB_PREFETCH_NO_SRA"):
+        return
+    target = Path(outdir) / accession / f"{accession}.sra"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"sra-stub {accession}\n")
+
+
+def cmd_vdb_dump():
+    fail_if_needed()
+    spots = int(os.environ.get("STUB_SRA_SPOTS", "1"))
+    if "--info" in ARGS:
+        prim_env = os.environ.get("STUB_SRA_PRIM")
+        if prim_env is not None:
+            prim = int(prim_env)
+        elif os.environ.get("STUB_SRA_ALIGNED"):
+            prim = 2 * spots
+        else:
+            prim = 0
+        sys.stdout.write(f"SEQ : {spots}\nPRIM : {prim}\nREF : 0\nSEC : 0\n")
+        return
+    if "-T" in ARGS:
+        for _ in range(spots):
+            sys.stdout.write("10, 10\t1, 1\t1, 1\n")
+        return
+    die("vdb-dump: unsupported stub mode")
+
+
+def cmd_sam_dump():
+    fail_if_needed()
+    files = positionals()
+    if not files:
+        die("sam-dump missing SRA path")
+    sra = files[-1]
+    if not Path(sra).is_file():
+        die(f"sam-dump: missing SRA {sra}")
+    acc = Path(sra).stem
+    sys.stdout.write(
+        "@HD\tVN:1.6\tSO:unsorted\n"
+        "@SQ\tSN:chr1\tLN:1000\n"
+        f"{acc}_spot1/1\t99\tchr1\t1\t60\t10M\t=\t21\t10\tACGTACGTAC\tIIIIIIIIII\n"
+        f"{acc}_spot1/2\t147\tchr1\t21\t60\t10M\t=\t1\t-10\tTGCATGCATG\tJJJJJJJJJJ\n"
+    )
+
+
+def cmd_fasterq_dump():
+    fail_if_needed()
+    outdir = opt("-O", "--outdir")
+    files = positionals({"-O", "--outdir", "-e", "--threads", "-t", "--tmpdir"})
+    if not outdir or not files:
+        die("fasterq-dump missing SRA path or -O outdir")
+    sra = files[-1]
+    if not Path(sra).is_file():
+        die(f"fasterq-dump: missing SRA {sra}")
+    acc = Path(sra).stem
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    reads = int(os.environ.get("STUB_FASTQ_READS", "2"))
+    for mate in (1, 2):
+        lines = []
+        for i in range(reads):
+            lines += [f"@{acc}.spot{i}/{mate}", "ACGTACGTAC", "+", "IIIIIIIIII"]
+        (out / f"{acc}_{mate}.fastq").write_text("\n".join(lines) + "\n")
+    sys.stderr.write(f"reads written : {2 * reads}\n")
 
 
 def cmd_ffq():
@@ -753,7 +863,14 @@ def cmd_pigz():
         data = Path(targets[-1]).read_bytes()
         sys.stdout.buffer.write(gzip.decompress(data))
         return
-    die("pigz compression path is not modeled by the stub")
+    if not targets:
+        die("pigz missing target")
+    for target in targets:
+        src = Path(target)
+        if not src.is_file():
+            die(f"pigz missing input {target}")
+        Path(str(src) + ".gz").write_bytes(gzip.compress(src.read_bytes()))
+        src.unlink()
 
 
 def cmd_mosdepth():
@@ -879,6 +996,9 @@ DISPATCH = {
     "run_deepvariant": cmd_run_deepvariant,
     "vcftools": cmd_vcftools,
     "prefetch": cmd_prefetch,
+    "vdb-dump": cmd_vdb_dump,
+    "sam-dump": cmd_sam_dump,
+    "fasterq-dump": cmd_fasterq_dump,
     "ffq": cmd_ffq,
     "jq": cmd_jq,
     "curl": cmd_curl,

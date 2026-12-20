@@ -273,6 +273,35 @@ class LibraryAccessionSelectionTest(unittest.TestCase):
                 self.assertNotEqual(p.returncode, 0)
                 self.assertIn("ERROR:", p.stderr)
 
+    def test_rejects_explicit_duplicate_accessions(self):
+        for args in (("u1,u2", "SRR111,SRR111", "u1"),
+                     ("u1, u2", "SRR111, SRR111", "u2")):
+            with self.subTest(args=args):
+                p = self.run_select(*args)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("duplicate accession", p.stderr)
+                self.assertIn("SRR111", p.stderr)
+
+    def test_accepts_whitespace_and_toml_array_library_ids(self):
+        for libids in ("u1 u2", '["u1", "u2"]'):
+            with self.subTest(libids=libids):
+                p = self.run_select(libids, "SRR111,SRR222", "u2")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout.strip(), "SRR222")
+                p = self.run_select(libids, "SRR111,SRR222", "u1")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout.strip(), "SRR111")
+
+
+class ReadmeDeviationTest(unittest.TestCase):
+    def test_deviation_5_reflects_bam_only_and_gvcf_plan_behavior(self):
+        text = (ROOT / "README.md").read_text()
+        self.assertNotIn("For bam/gvcf cohorts the expands fail at plan time", text)
+        self.assertNotIn("results/fastp/{sample}/{sample}/u1.json", text)
+        self.assertIn("bam-only groups produce only the BAM JSON", text)
+        self.assertIn("bam-only groups from `mosdepth_external`", text)
+        self.assertIn("Pure gvcf cohorts have no fastp/BAM-QC or depth producer", text)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -307,6 +307,9 @@ MUTATIONS = [
             ('''if [ -s "{input[0]}" ] && [ -s "{input[1]}" ]; then
     SRC1="{input[0]}"
     SRC2="{input[1]}"
+elif [ -e "{input[0]}" ] || [ -e "{input[1]}" ]; then
+    echo "ERROR: fastp: incomplete or empty per-library FASTQ pair for {sample}/{library} (need non-empty {input[0]} and {input[1]}; refusing to fall back to legacy raw/{sample}_1/2.fastq.gz)" | tee -a "{log}" >&2
+    exit 1
 elif [ -s "{input[2]}" ] && [ -s "{input[3]}" ] && [ "$NLIBS" -eq 1 ]; then
     SRC1="{input[2]}"
     SRC2="{input[3]}"''',
@@ -508,6 +511,142 @@ fi''',
         ],
         "module": "test_rules_sweep.py",
         "selector": "GenmapIndexTest.test_failure_empty_and_missing_index_fail_closed",
+    },
+    {
+        "name": "glnexus_expand_variable_sample_race_reverted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('{ pattern = "results/gvcfs/{sid}.g.vcf.gz", variables = { sid = "config.samples_list" } },\n]\nwhen = "config.joint_genotyping_enabled && config.variant_tool == \'deepvariant\' && (config.long_contig_mode == false)"',
+             '{ pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },\n]\nwhen = "config.joint_genotyping_enabled && config.variant_tool == \'deepvariant\' && (config.long_contig_mode == false)"'),
+            ('{ pattern = "results/gvcfs/{sid}.g.vcf.gz", variables = { sid = "config.samples_list" } },\n]\nwhen = "config.joint_genotyping_enabled && config.variant_tool == \'deepvariant\' && (config.long_contig_mode == true)"',
+             '{ pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },\n]\nwhen = "config.joint_genotyping_enabled && config.variant_tool == \'deepvariant\' && (config.long_contig_mode == true)"'),
+        ],
+        "module": "test_plans.py",
+        "selector": "GlnexusCohortPlanTest.test_glnexus_is_one_instance_with_no_agg_race_warning",
+    },
+    {
+        "name": "glnexus_unexpected_non_gvcf_accepted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('''        *)
+            echo "ERROR: glnexus_joint received unexpected non-gVCF input: $f" | tee -a "{log}" >&2
+            exit 1
+            ;;''',
+             '''        *)
+            GVCFFILES+=("$f")
+            N_GVCF=$((N_GVCF + 1))
+            ;;'''),
+            ('''        *)
+            echo "ERROR: glnexus_joint_long received unexpected non-gVCF input: $f" | tee -a "{log}" >&2
+            exit 1
+            ;;''',
+             '''        *)
+            GVCFFILES+=("$f")
+            N_GVCF=$((N_GVCF + 1))
+            ;;'''),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "GlnexusJointTest.test_unexpected_non_gvcf_input_fails_closed",
+    },
+    {
+        "name": "genmap_mappability_partial_cleanup_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ("trap 'rc=$?; if [ \"$rc\" -ne 0 ]; then rm -f \"$OUT_CLEAN\"; fi' EXIT",
+             ": # mutation: drop partial-output cleanup trap"),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "GenmapMappabilityTest.test_partial_failure_cleans_up_output",
+    },
+    {
+        "name": "fastp_single_library_partial_pair_falls_back_to_legacy",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('''elif [ -e "{input[0]}" ] || [ -e "{input[1]}" ]; then
+    echo "ERROR: fastp: incomplete or empty per-library FASTQ pair for {sample}/{library} (need non-empty {input[0]} and {input[1]}; refusing to fall back to legacy raw/{sample}_1/2.fastq.gz)" | tee -a "{log}" >&2
+    exit 1
+elif [ -s "{input[2]}" ] && [ -s "{input[3]}" ] && [ "$NLIBS" -eq 1 ]; then''',
+             '''elif [ -s "{input[2]}" ] && [ -s "{input[3]}" ] && [ "$NLIBS" -eq 1 ]; then'''),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "FastpMultiLibraryTest.test_single_library_partial_per_library_pair_fails_closed_not_legacy",
+    },
+    {
+        "name": "download_sra_prefetch_accession_reverted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('if prefetch --max-size 1T -O "$WORK" "${ACCESSION}" 2>> {log}; then',
+             'if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then'),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "DownloadSraMultiLibraryTest.test_prefetch_fasterq_path_uses_per_library_accession",
+    },
+    {
+        "name": "download_sra_fasterq_accession_reverted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('        fasterq-dump "$SRA" \\\n            -O "$OUT" \\',
+             '        fasterq-dump "$WORK/{accession}/{accession}.sra" \\\n            -O "$OUT" \\'),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "DownloadSraMultiLibraryTest.test_prefetch_fasterq_path_uses_per_library_accession",
+    },
+    {
+        "name": "download_sra_sam_dump_accession_reverted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('        if ! sam-dump -u "$SRA" 2>> {log} \\',
+             '        if ! sam-dump -u "$WORK/{accession}/{accession}.sra" 2>> {log} \\'),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "DownloadSraMultiLibraryTest.test_prefetch_sam_dump_path_uses_per_library_accession",
+    },
+    {
+        "name": "download_sra_pigz_accession_reverted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('        pigz -p {threads} "$OUT"/${ACCESSION}*.fastq',
+             '        pigz -p {threads} "$OUT"/{accession}*.fastq'),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "DownloadSraMultiLibraryTest.test_prefetch_fasterq_path_uses_per_library_accession",
+    },
+    {
+        "name": "download_sra_output_move_accession_reverted",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('    [ ! -f "$OUT/${ACCESSION}_1.fastq.gz" ] || mv "$OUT/${ACCESSION}_1.fastq.gz" {output[0]}',
+             '    [ ! -f "$OUT/{accession}_1.fastq.gz" ] || mv "$OUT/{accession}_1.fastq.gz" {output[0]}'),
+        ],
+        "module": "test_rules_core.py",
+        "selector": "DownloadSraMultiLibraryTest.test_prefetch_fasterq_path_uses_per_library_accession",
+    },
+    {
+        "name": "selector_duplicate_accession_accepted",
+        "path": "scripts/select_library_accession.sh",
+        "replacements": [
+            ('''for i in "${!ACCS[@]}"; do
+    for j in "${!ACCS[@]}"; do
+        if [ "$i" -lt "$j" ] && [ "${ACCS[$i]}" = "${ACCS[$j]}" ]; then
+            echo "ERROR: duplicate accession '${ACCS[$i]}' in metadata '$ACCESSIONS'; every library must carry a distinct accession." >&2
+            exit 1
+        fi
+    done
+done''',
+             ': # mutation: accept duplicate accessions'),
+        ],
+        "module": "test_scripts_misc.py",
+        "selector": "LibraryAccessionSelectionTest.test_rejects_explicit_duplicate_accessions",
+    },
+    {
+        "name": "selector_whitespace_library_ids_rejected",
+        "path": "scripts/select_library_accession.sh",
+        "replacements": [
+            ('    value=$(printf \'%s\' "$1" | tr -d \'[]"\' | tr \',\' \' \')',
+             '    value=$(printf \'%s\' "$1" | tr -d \'[]"\')'),
+        ],
+        "module": "test_scripts_misc.py",
+        "selector": "LibraryAccessionSelectionTest.test_accepts_whitespace_and_toml_array_library_ids",
     },
 ]
 

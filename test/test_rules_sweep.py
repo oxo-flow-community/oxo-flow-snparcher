@@ -423,6 +423,58 @@ class GenmapIndexTest(RuleCase):
                     self.assertIn("no non-empty index", proc.stderr + (self.work / log).read_text())
 
 
+class GenmapMappabilityTest(RuleCase):
+    INPUT = "results/callable_sites/genmap_index"
+
+    def run_map(self, extra_env=None, stale=False):
+        if stale:
+            out = self.work / "results/callable_sites/mappability.bedgraph"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text("STALE\n")
+        return self.run_rule(
+            "genmap_mappability", inputs=[self.INPUT],
+            files={f"{self.INPUT}/index_marker": "stub\n"},
+            config={"callable_sites_enabled": "true"},
+            extra_env=extra_env,
+        )
+
+    def test_success_invokes_genmap_and_clears_stale(self):
+        proc, outs, _log, _shell, _env = self.run_map(stale=True)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        out = self.work / outs[0]
+        self.assertTrue(out.is_file())
+        self.assertEqual(out.read_text(), "chr1\t0\t100\t1.0\n")
+        calls = H.stub_invocations(self.tmp, "genmap")
+        self.assertEqual(len(calls), 1)
+        argv = calls[0]["argv"]
+        self.assertEqual(argv[0], "map")
+        self.assertEqual(argv[argv.index("-K") + 1], "150")
+        self.assertEqual(argv[argv.index("-E") + 1], "2")
+        self.assertEqual(argv[argv.index("-I") + 1],
+                         "results/callable_sites/genmap_index")
+        self.assertEqual(argv[argv.index("-O") + 1],
+                         "results/callable_sites/mappability")
+        self.assertIn("-bg", argv)
+        self.assertIn("-T", argv)
+
+    def test_partial_failure_cleans_up_output(self):
+        proc, outs, log, _shell, _env = self.run_map(
+            extra_env={"STUB_GENMAP_MAP_PARTIAL_FAIL": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("genmap injected partial map failure",
+                      (self.work / log).read_text())
+        self.assertFalse((self.work / outs[0]).exists())
+
+    def test_no_output_and_tool_failure_fail_closed_clear_stale(self):
+        for env in ({"STUB_GENMAP_MAP_NO_OUTPUT": "1"},
+                    {"STUB_FAIL": "genmap:map"}):
+            with self.subTest(env=env):
+                proc, outs, _log, _shell, _env = self.run_map(
+                    extra_env=env, stale=True)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.work / outs[0]).exists())
+
+
 class GlnexusJointTest(RuleCase):
     SHORT = "glnexus_joint"
     LONG = "glnexus_joint_long"
@@ -486,6 +538,32 @@ class GlnexusJointTest(RuleCase):
                 self.assertNotEqual(proc.returncode, 0)
                 for rel in outs:
                     self.assertFalse((self.work / rel).exists())
+
+    def test_unexpected_non_gvcf_input_fails_closed(self):
+        for rule in (self.SHORT, self.LONG):
+            with self.subTest(rule=rule):
+                stale = ["results/vcfs/raw.vcf.gz",
+                         "results/vcfs/raw.vcf.gz.tbi"
+                         if rule == self.SHORT else "results/vcfs/raw.vcf.gz.csi"]
+                for rel in stale:
+                    p = self.work / rel
+                    p.parent.mkdir(parents=True, exist_ok=True)
+                    p.write_text("STALE")
+                proc, outs, log, _shell, _env = self.run_rule(
+                    rule,
+                    inputs=["results/gvcfs/sample1.g.vcf.gz",
+                            "results/gvcfs/sample1.bam"],
+                    config={"joint_genotyping_enabled": "true",
+                            "variant_tool": "deepvariant",
+                            "long_contig_mode": "true" if rule == self.LONG else "false"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                text = proc.stderr + (self.work / log).read_text()
+                self.assertIn("unexpected non-gVCF input", text)
+                self.assertIn("results/gvcfs/sample1.bam", text)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+                self.assertEqual(H.stub_invocations(self.tmp, "glnexus_cli"), [])
 
 
 class BcftoolsFinalBamTest(RuleCase):
