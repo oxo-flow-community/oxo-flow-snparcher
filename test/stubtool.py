@@ -331,6 +331,41 @@ def cmd_samtools():
             out = files[0]
             files = files[1:]
         Path(out).write_text("@HD\tVN:1.6\tSO:coordinate\n@SQ\tSN:chr1\tLN:1000\n@RG\tID:stub\tSM:sample1\n")
+    elif sub == "collate":
+        sys.stdout.buffer.write(sys.stdin.buffer.read())
+    elif sub == "fastq":
+        out1 = opt("-1")
+        out2 = opt("-2")
+        out0 = opt("-0")
+        singleton_out = opt("-s")
+        r1, r2, unpaired, singleton = [], [], [], []
+        for line in sys.stdin.read().splitlines():
+            if not line or line.startswith("@"):
+                continue
+            fields = line.split("\t")
+            if len(fields) < 11:
+                continue
+            flag = int(fields[1])
+            if flag & 0x900:
+                continue
+            record = f"@{fields[0]}\n{fields[9]}\n+\n{fields[10]}\n"
+            if flag & 0x1:
+                if flag & 0x40:
+                    r1.append(record)
+                elif flag & 0x80:
+                    r2.append(record)
+                else:
+                    singleton.append(record)
+            else:
+                unpaired.append(record)
+        if out1 and r1:
+            write_output(out1, "".join(r1), compress=True)
+        if out2 and r2:
+            write_output(out2, "".join(r2), compress=True)
+        if out0 and unpaired:
+            write_output(out0, "".join(unpaired), compress=True)
+        if singleton_out and singleton:
+            write_output(singleton_out, "".join(singleton), compress=True)
     else:
         die(f"unsupported subcommand {sub}")
 
@@ -442,6 +477,8 @@ def cmd_bedtools():
         die("missing bedtools subcommand")
     sub = ARGS[0]
     ARGS.pop(0)
+    if os.environ.get("STUB_BEDTOOLS_EMPTY"):
+        return
     if sub == "sort":
         src = opt("-i", "--input")
         data = sys.stdin.read() if src in (None, "-", "stdin") else read_text(src)
@@ -609,6 +646,37 @@ def cmd_Rscript():
     Path(out).write_text("<html>stub dashboard</html>\n")
 
 
+def cmd_fastp():
+    fail_if_needed()
+    in1 = opt("--in1")
+    in2 = opt("--in2")
+    out1 = opt("--out1")
+    out2 = opt("--out2")
+    json_out = opt("-j", "--json")
+    if not in1 or not in2 or not out1 or not out2:
+        die("fastp missing required input/output arguments")
+    for source in (in1, in2):
+        if not Path(source).is_file() or Path(source).stat().st_size == 0:
+            die(f"fastp input missing or empty: {source}")
+    if os.environ.get("STUB_FASTP_NO_OUTPUT"):
+        return
+    data1 = read_text(in1)
+    data2 = read_text(in2)
+    if os.environ.get("STUB_FASTP_EMPTY"):
+        data1 = ""
+        data2 = ""
+    write_output(out1, data1, compress=True)
+    write_output(out2, data2, compress=True)
+    n_reads = sum(1 for line in data1.splitlines() if line.strip()) // 4
+    if json_out:
+        write_output(json_out, json.dumps({
+            "summary": {
+                "before_filtering": {"total_reads": n_reads},
+                "after_filtering": {"total_reads": n_reads},
+            }
+        }) + "\n")
+
+
 def cmd_clam():
     fail_if_needed()
     if not ARGS:
@@ -620,14 +688,29 @@ def cmd_clam():
         samples = opt("--samples")
         if samples and not Path(samples).exists():
             die("samples file missing")
+        if os.environ.get("STUB_CLAM_NO_OUTPUT"):
+            return
         Path(out).mkdir(parents=True, exist_ok=True)
-        (Path(out) / "stub_zarr_marker").write_text("stub\n")
+        if os.environ.get("STUB_CLAM_EMPTY"):
+            return
+        if os.environ.get("STUB_CLAM_PARTIAL_FAIL"):
+            (Path(out) / "stub_zarr_marker").write_text("partial\n")
+            die("clam injected partial failure")
+        marker = Path(samples).read_text() if samples else "stub\n"
+        (Path(out) / "stub_zarr_marker").write_text(marker)
     elif sub == "loci":
         for flag in ("-m", "-d", "--max-mean-depth"):
             value = opt(flag)
             if value in (None, ""):
                 die(f"missing {flag} threshold")
+        if os.environ.get("STUB_CLAM_NO_OUTPUT"):
+            return
         Path(out).mkdir(parents=True, exist_ok=True)
+        if os.environ.get("STUB_CLAM_EMPTY"):
+            return
+        if os.environ.get("STUB_CLAM_PARTIAL_FAIL"):
+            (Path(out) / "stub_zarr_marker").write_text("partial\n")
+            die("clam injected partial failure")
         (Path(out) / "stub_zarr_marker").write_text("stub\n")
     else:
         die(f"unsupported clam subcommand {sub}")
@@ -641,14 +724,153 @@ def cmd_genmap():
     ARGS.pop(0)
     if sub == "index":
         out = opt("-I")
-        if out.endswith(".zst") or True:
-            Path(out).mkdir(parents=True, exist_ok=True)
-            (Path(out) / "index_marker").write_text("stub\n")
+        if os.environ.get("STUB_GENMAP_NO_OUTPUT"):
+            return
+        Path(out).mkdir(parents=True, exist_ok=True)
+        if os.environ.get("STUB_GENMAP_EMPTY"):
+            return
+        if os.environ.get("STUB_GENMAP_PARTIAL_FAIL"):
+            (Path(out) / "index_marker").write_text("partial\n")
+            die("genmap injected partial failure")
+        (Path(out) / "index_marker").write_text("stub\n")
     elif sub == "map":
         prefix = opt("-O")
+        if prefix is None:
+            die("genmap map missing -O")
+        Path(prefix).parent.mkdir(parents=True, exist_ok=True)
+        if os.environ.get("STUB_GENMAP_MAP_NO_OUTPUT"):
+            return
+        if os.environ.get("STUB_GENMAP_MAP_PARTIAL_FAIL"):
+            Path(prefix + ".bedgraph").write_text("chr1\t0\t50\t0.5\npartial\n")
+            die("genmap injected partial map failure")
         Path(prefix + ".bedgraph").write_text("chr1\t0\t100\t1.0\n")
     else:
-        die("unsupported genmap subcommand")
+        die(f"unsupported genmap subcommand")
+
+
+def cmd_prefetch():
+    fail_if_needed()
+    outdir = opt("-O", "--output-directory")
+    accessions = positionals({"-O", "--output-directory", "--max-size"})
+    if not outdir or not accessions:
+        die("prefetch missing -O or accession")
+    accession = accessions[-1]
+    if os.environ.get("STUB_PREFETCH_NO_SRA"):
+        return
+    target = Path(outdir) / accession / f"{accession}.sra"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(f"sra-stub {accession}\n")
+
+
+def cmd_vdb_dump():
+    fail_if_needed()
+    spots = int(os.environ.get("STUB_SRA_SPOTS", "1"))
+    if "--info" in ARGS:
+        prim_env = os.environ.get("STUB_SRA_PRIM")
+        if prim_env is not None:
+            prim = int(prim_env)
+        elif os.environ.get("STUB_SRA_ALIGNED"):
+            prim = 2 * spots
+        else:
+            prim = 0
+        sys.stdout.write(f"SEQ : {spots}\nPRIM : {prim}\nREF : 0\nSEC : 0\n")
+        return
+    if "-T" in ARGS:
+        for _ in range(spots):
+            sys.stdout.write("10, 10\t1, 1\t1, 1\n")
+        return
+    die("vdb-dump: unsupported stub mode")
+
+
+def cmd_sam_dump():
+    fail_if_needed()
+    files = positionals()
+    if not files:
+        die("sam-dump missing SRA path")
+    sra = files[-1]
+    if not Path(sra).is_file():
+        die(f"sam-dump: missing SRA {sra}")
+    acc = Path(sra).stem
+    sys.stdout.write(
+        "@HD\tVN:1.6\tSO:unsorted\n"
+        "@SQ\tSN:chr1\tLN:1000\n"
+        f"{acc}_spot1/1\t99\tchr1\t1\t60\t10M\t=\t21\t10\tACGTACGTAC\tIIIIIIIIII\n"
+        f"{acc}_spot1/2\t147\tchr1\t21\t60\t10M\t=\t1\t-10\tTGCATGCATG\tJJJJJJJJJJ\n"
+    )
+
+
+def cmd_fasterq_dump():
+    fail_if_needed()
+    outdir = opt("-O", "--outdir")
+    files = positionals({"-O", "--outdir", "-e", "--threads", "-t", "--tmpdir"})
+    if not outdir or not files:
+        die("fasterq-dump missing SRA path or -O outdir")
+    sra = files[-1]
+    if not Path(sra).is_file():
+        die(f"fasterq-dump: missing SRA {sra}")
+    acc = Path(sra).stem
+    out = Path(outdir)
+    out.mkdir(parents=True, exist_ok=True)
+    reads = int(os.environ.get("STUB_FASTQ_READS", "2"))
+    for mate in (1, 2):
+        lines = []
+        for i in range(reads):
+            lines += [f"@{acc}.spot{i}/{mate}", "ACGTACGTAC", "+", "IIIIIIIIII"]
+        (out / f"{acc}_{mate}.fastq").write_text("\n".join(lines) + "\n")
+    sys.stderr.write(f"reads written : {2 * reads}\n")
+
+
+def cmd_ffq():
+    fail_if_needed()
+    accession = ARGS[-1] if ARGS else ""
+    if not accession:
+        die("ffq missing accession")
+    print(json.dumps([
+        {"url": f"https://example.invalid/{accession}_1.fastq.gz", "md5": ""},
+        {"url": f"https://example.invalid/{accession}_2.fastq.gz", "md5": ""},
+    ]))
+
+
+def cmd_jq():
+    fail_if_needed()
+    data = json.load(sys.stdin)
+    for item in data:
+        if isinstance(item, dict):
+            print(f"{item.get('url', '')} {item.get('md5', '')}")
+        else:
+            print(item)
+
+
+def cmd_curl():
+    fail_if_needed()
+    dest = opt("-o", "--output")
+    if not dest:
+        die("curl missing -o")
+    urls = [a for a in ARGS if a.startswith("http")]
+    if not urls:
+        die("curl missing URL")
+    name = os.path.basename(urls[0])
+    write_output(dest, f"@{name}\nACGT\n+\nIIII\n", compress=True)
+
+
+def cmd_pigz():
+    fail_if_needed()
+    decompress = has("-d", "--decompress", "-dc")
+    targets = positionals({"-p", "--processes", "-b", "--blocksize", "-i", "--iterations"})
+    if decompress:
+        if not targets:
+            die("pigz -d missing target")
+        data = Path(targets[-1]).read_bytes()
+        sys.stdout.buffer.write(gzip.decompress(data))
+        return
+    if not targets:
+        die("pigz missing target")
+    for target in targets:
+        src = Path(target)
+        if not src.is_file():
+            die(f"pigz missing input {target}")
+        Path(str(src) + ".gz").write_bytes(gzip.compress(src.read_bytes()))
+        src.unlink()
 
 
 def cmd_mosdepth():
@@ -754,6 +976,7 @@ def cmd_vcftools():
 DISPATCH = {
     "bcftools": cmd_bcftools,
     "samtools": cmd_samtools,
+    "fastp": cmd_fastp,
     "bwa": cmd_bwa,
     "sambamba": cmd_sambamba,
     "gatk": cmd_gatk,
@@ -772,6 +995,14 @@ DISPATCH = {
     "picard": cmd_picard,
     "run_deepvariant": cmd_run_deepvariant,
     "vcftools": cmd_vcftools,
+    "prefetch": cmd_prefetch,
+    "vdb-dump": cmd_vdb_dump,
+    "sam-dump": cmd_sam_dump,
+    "fasterq-dump": cmd_fasterq_dump,
+    "ffq": cmd_ffq,
+    "jq": cmd_jq,
+    "curl": cmd_curl,
+    "pigz": cmd_pigz,
 }
 
 

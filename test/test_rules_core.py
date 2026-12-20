@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Executed boundary-stub tests for the core fixed rule shells."""
 import gzip
+import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -36,7 +38,7 @@ class RuleCase(unittest.TestCase):
 
     def run_rule(self, name, *, config=None, files=None, extra_env=None,
                  sample="sample1", library="u1", outputs=None, inputs=None,
-                 meta=None):
+                 meta=None, input_type="fastq", accession="SRR000001"):
         log_dir = self.tmp / "stub_log"
         if log_dir.exists():
             for p in log_dir.glob("*.jsonl"):
@@ -49,7 +51,8 @@ class RuleCase(unittest.TestCase):
                     self.write(rel, content)
         shell, ins, outs, log = H.render_rule(
             name, config=config, sample=sample, library=library,
-            outputs=outputs, inputs=inputs, meta=meta,
+            outputs=outputs, inputs=inputs, meta=meta, input_type=input_type,
+            accession=accession,
         )
         H.ensure_parents(self.work, outs + ([log] if log else []))
         env = dict(self.env)
@@ -275,6 +278,263 @@ class BwaMemTest(RuleCase):
                 proc, outs, _log, _shell, _env = self.run_bwa(extra_env=extra, stale=True)
                 self.assertNotEqual(proc.returncode, 0)
                 self.assertFalse((self.work / outs[0]).exists())
+
+
+class FastpMultiLibraryTest(RuleCase):
+    def write_fastq(self, rel, tag, reads=1):
+        lines = []
+        for i in range(reads):
+            lines += [f"@{tag}.{i}", "ACGT", "+", "IIII"]
+        path = self.work / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with gzip.open(path, "wt") as handle:
+            handle.write("\n".join(lines) + "\n")
+
+    def test_multi_library_uses_distinct_per_library_reads(self):
+        # Two libraries in one sample: each fastp instance must consume its
+        # own raw/<sample>_<library> pair, even when the legacy per-sample
+        # files also exist. Distinct read counts propagate to the JSONs.
+        self.write_fastq("raw/sample1_u1_1.fastq.gz", "u1-R1", 1)
+        self.write_fastq("raw/sample1_u1_2.fastq.gz", "u1-R2", 1)
+        self.write_fastq("raw/sample1_u2_1.fastq.gz", "u2-R1", 2)
+        self.write_fastq("raw/sample1_u2_2.fastq.gz", "u2-R2", 2)
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 9)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 9)
+        cfg = {"library_ids": "u1,u2"}
+        proc1, outs1, _log1, _shell1, _env1 = self.run_rule(
+            "fastp", config=cfg, library="u1")
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        ctx_u1 = self.work / outs1[0]
+        argv1 = H.stub_invocations(self.tmp, "fastp")[-1]["argv"]
+        self.assertEqual(argv1[argv1.index("--in1") + 1],
+                         "raw/sample1_u1_1.fastq.gz")
+        proc2, outs2, _log2, _shell2, _env2 = self.run_rule(
+            "fastp", config=cfg, library="u2")
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        argv2 = H.stub_invocations(self.tmp, "fastp")[-1]["argv"]
+        self.assertEqual(argv2[argv2.index("--in1") + 1],
+                         "raw/sample1_u2_1.fastq.gz")
+        ctx_u2 = self.work / outs2[0]
+        with gzip.open(ctx_u1, "rt") as handle:
+            text1 = handle.read()
+        with gzip.open(ctx_u2, "rt") as handle:
+            text2 = handle.read()
+        self.assertIn("@u1-R1.0", text1)
+        self.assertIn("@u2-R1.0", text2)
+        self.assertNotIn("legacy", text1 + text2)
+        self.assertEqual(json.loads((self.work / outs1[2]).read_text())
+                         ["summary"]["after_filtering"]["total_reads"], 1)
+        self.assertEqual(json.loads((self.work / outs2[2]).read_text())
+                         ["summary"]["after_filtering"]["total_reads"], 2)
+
+    def test_single_library_legacy_path_still_works(self):
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 1)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 1)
+        proc, outs, _log, _shell, _env = self.run_rule("fastp")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        argv = H.stub_invocations(self.tmp, "fastp")[-1]["argv"]
+        self.assertEqual(argv[argv.index("--in1") + 1], "raw/sample1_1.fastq.gz")
+        self.assertTrue((self.work / outs[0]).is_file())
+
+    def test_single_library_partial_per_library_pair_fails_closed_not_legacy(self):
+        # A single-library cohort with a partial (or one-empty) per-library
+        # pair must fail closed instead of silently falling back to the
+        # legacy pair and masking the broken per-library input.
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 1)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 1)
+        cases = (
+            {"raw/sample1_u1_1.fastq.gz": "partial-R1"},
+            {"raw/sample1_u1_2.fastq.gz": "partial-R2"},
+            {"raw/sample1_u1_1.fastq.gz": "partial-R1",
+             "raw/sample1_u1_2.fastq.gz": None},  # present but empty
+        )
+        for case in cases:
+            with self.subTest(case=sorted(case)):
+                shutil.rmtree(self.work / "raw", ignore_errors=True)
+                self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 1)
+                self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 1)
+                for rel, tag in case.items():
+                    if tag is None:
+                        path = self.work / rel
+                        path.parent.mkdir(parents=True, exist_ok=True)
+                        path.write_bytes(b"")
+                    else:
+                        self.write_fastq(rel, tag, 1)
+                proc, outs, log, _shell, _env = self.run_rule("fastp", library="u1")
+                self.assertNotEqual(proc.returncode, 0)
+                text = proc.stderr + (self.work / log).read_text()
+                self.assertIn("incomplete or empty per-library FASTQ pair", text)
+                self.assertIn("refusing to fall back to legacy", text)
+                self.assertFalse((self.work / outs[0]).exists())
+                self.assertFalse(H.stub_invocations(self.tmp, "fastp"))
+
+    def test_multi_library_legacy_pair_fails_closed_no_duplicate_reads(self):
+        self.write_fastq("raw/sample1_1.fastq.gz", "legacy-R1", 1)
+        self.write_fastq("raw/sample1_2.fastq.gz", "legacy-R2", 1)
+        cfg = {"library_ids": "u1,u2"}
+        proc, outs, log, shell, _env = self.run_rule(
+            "fastp", config=cfg, library="u2")
+        self.assertNotEqual(proc.returncode, 0)
+        text = proc.stderr + (self.work / log).read_text()
+        self.assertIn("no complete FASTQ pair", text)
+        self.assertIn("library_ids has one entry", text)
+        self.assertIn("raw/sample1_u2_1.fastq.gz", shell)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertFalse(H.stub_invocations(self.tmp, "fastp"))
+
+    def test_missing_mate_stale_cleanup_and_no_output_fail_closed(self):
+        self.write_fastq("raw/sample1_u1_1.fastq.gz", "u1-R1", 1)
+        stale = self.work / "results/filtered_fastqs/sample1/sample1/u1_1.fastq.gz"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, _log, _shell, _env = self.run_rule("fastp", library="u1")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertFalse(stale.exists())
+        self.write_fastq("raw/sample1_u1_2.fastq.gz", "u1-R2", 1)
+        proc, outs, _log, _shell, _env = self.run_rule(
+            "fastp", library="u1", extra_env={"STUB_FASTP_NO_OUTPUT": "1"})
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("did not produce non-empty output", proc.stderr)
+        for rel in outs:
+            self.assertFalse((self.work / rel).exists())
+
+
+class DownloadSraMultiLibraryTest(RuleCase):
+    def run_sra(self, library, accession, config=None, extra_env=None):
+        env = {"STUB_FAIL": "prefetch"}
+        if extra_env:
+            env.update(extra_env)
+        return self.run_rule(
+            "download_sra", library=library, accession=accession,
+            config=config or {"library_ids": "u1,u2"}, extra_env=env,
+        )
+
+    def run_sra_prefetch(self, library, accession, config=None, extra_env=None):
+        return self.run_rule(
+            "download_sra", library=library, accession=accession,
+            config=config or {"library_ids": "u1,u2"}, extra_env=extra_env,
+        )
+
+    def test_each_library_downloads_its_own_accession_and_output_path(self):
+        proc1, outs1, log1, _shell1, _env1 = self.run_sra("u1", "SRR111,SRR222")
+        self.assertEqual(proc1.returncode, 0, proc1.stderr)
+        self.assertTrue((self.work / outs1[0]).is_file())
+        self.assertTrue((self.work / outs1[1]).is_file())
+        self.assertIn("accession=SRR111 library=u1", (self.work / log1).read_text())
+        with gzip.open(self.work / outs1[0], "rt") as handle:
+            text1 = handle.read()
+        self.assertIn("@SRR111_1.fastq.gz", text1)
+        calls1 = H.stub_invocations(self.tmp, "ffq")
+        self.assertEqual([c["argv"][-1] for c in calls1], ["SRR111"])
+
+        proc2, outs2, log2, _shell2, _env2 = self.run_sra("u2", "SRR111,SRR222")
+        self.assertEqual(proc2.returncode, 0, proc2.stderr)
+        self.assertIn("accession=SRR222 library=u2", (self.work / log2).read_text())
+        with gzip.open(self.work / outs2[0], "rt") as handle:
+            text2 = handle.read()
+        self.assertIn("@SRR222_1.fastq.gz", text2)
+        self.assertNotEqual(outs1[0], outs2[0])
+        self.assertNotEqual(text1, text2)
+        calls2 = H.stub_invocations(self.tmp, "ffq")
+        self.assertEqual([c["argv"][-1] for c in calls2], ["SRR222"])
+
+    def test_accession_count_mismatch_fails_closed_and_clears_stale(self):
+        stale = self.work / "results/fastqs/sample1/sample1/u1/u1_1.fastq.gz"
+        stale.parent.mkdir(parents=True, exist_ok=True)
+        stale.write_text("STALE")
+        proc, outs, log, _shell, _env = self.run_sra("u1", "SRR111")
+        self.assertNotEqual(proc.returncode, 0)
+        text = proc.stderr + (self.work / log).read_text()
+        self.assertIn("could not resolve accession", text)
+        self.assertIn("provide one accession per library", text)
+        self.assertFalse((self.work / outs[0]).exists())
+        self.assertFalse(H.stub_invocations(self.tmp, "ffq"))
+
+    def test_prefetch_fasterq_path_uses_per_library_accession(self):
+        for library, accession in (("u1", "SRR111"), ("u2", "SRR222")):
+            with self.subTest(library=library):
+                proc, outs, log, _shell, _env = self.run_sra_prefetch(
+                    library, "SRR111,SRR222")
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                prefetch = H.stub_invocations(self.tmp, "prefetch")
+                self.assertEqual(len(prefetch), 1, prefetch)
+                pargv = prefetch[0]["argv"]
+                self.assertEqual(pargv[-1], accession)
+                self.assertIn(f"/sra_{accession}_work_", pargv[pargv.index("-O") + 1])
+                fasterq = H.stub_invocations(self.tmp, "fasterq-dump")
+                self.assertEqual(len(fasterq), 1, fasterq)
+                fargv = fasterq[0]["argv"]
+                self.assertTrue(fargv[0].endswith(f"/{accession}/{accession}.sra"), fargv)
+                self.assertIn(f"/sra_{accession}_work_", fargv[0])
+                self.assertEqual(
+                    fargv[fargv.index("-O") + 1],
+                    f"results/fastqs/sample1/sample1/{library}/{accession}_extract",
+                )
+                info = H.stub_invocations(self.tmp, "vdb-dump")
+                self.assertEqual(len(info), 1, info)
+                self.assertTrue(info[0]["argv"][-1].endswith(
+                    f"/{accession}/{accession}.sra"))
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                with gzip.open(self.work / outs[0], "rt") as handle:
+                    r1 = handle.read()
+                with gzip.open(self.work / outs[1], "rt") as handle:
+                    r2 = handle.read()
+                self.assertIn(f"@{accession}.spot0/1", r1)
+                self.assertIn(f"@{accession}.spot1/1", r1)
+                self.assertIn(f"@{accession}.spot0/2", r2)
+                other = "SRR222" if accession == "SRR111" else "SRR111"
+                self.assertNotIn(other, r1 + r2)
+                log_text = (self.work / log).read_text()
+                self.assertIn(f"accession={accession} library={library}", log_text)
+                self.assertIn("emitted: r1=2 r2=2", log_text)
+                self.assertIn(
+                    "completeness: emitted=4 expected=4 (fasterq-dump reads-written)",
+                    log_text,
+                )
+                self.assertNotIn("Prefetch failed, trying ENA", log_text)
+
+    def test_prefetch_sam_dump_path_uses_per_library_accession(self):
+        for library, accession in (("u1", "SRR111"), ("u2", "SRR222")):
+            with self.subTest(library=library):
+                proc, outs, log, _shell, _env = self.run_sra_prefetch(
+                    library, "SRR111,SRR222",
+                    extra_env={"STUB_SRA_ALIGNED": "1"},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                prefetch = H.stub_invocations(self.tmp, "prefetch")
+                self.assertEqual([c["argv"][-1] for c in prefetch], [accession])
+                sam = H.stub_invocations(self.tmp, "sam-dump")
+                self.assertEqual(len(sam), 1, sam)
+                sra_path = sam[0]["argv"][-1]
+                self.assertTrue(sra_path.endswith(f"/{accession}/{accession}.sra"), sra_path)
+                self.assertIn(f"/sra_{accession}_work_", sra_path)
+                vdb = H.stub_invocations(self.tmp, "vdb-dump")
+                self.assertEqual(len(vdb), 2, vdb)
+                self.assertIn("--info", vdb[0]["argv"])
+                self.assertEqual(vdb[1]["argv"][-1], sra_path)
+                samtools = H.stub_invocations(self.tmp, "samtools")
+                subs = [c["argv"][0] for c in samtools]
+                self.assertIn("collate", subs)
+                self.assertIn("fastq", subs)
+                for rel in outs:
+                    self.assertTrue((self.work / rel).is_file(), rel)
+                with gzip.open(self.work / outs[0], "rt") as handle:
+                    r1 = handle.read()
+                with gzip.open(self.work / outs[1], "rt") as handle:
+                    r2 = handle.read()
+                self.assertIn(f"@{accession}_spot1/1", r1)
+                self.assertIn(f"@{accession}_spot1/2", r2)
+                other = "SRR222" if accession == "SRR111" else "SRR111"
+                self.assertNotIn(other, r1 + r2)
+                log_text = (self.work / log).read_text()
+                self.assertIn(f"accession={accession} library={library}", log_text)
+                self.assertIn("emitted: r1=1 r2=1", log_text)
+                self.assertIn(
+                    "completeness: emitted=2 expected=2 (archive census)", log_text)
+                self.assertIn("discarded: 0 singleton reads", log_text)
+                self.assertNotIn("Prefetch failed, trying ENA", log_text)
 
 
 class MarkdupLibraryTest(RuleCase):

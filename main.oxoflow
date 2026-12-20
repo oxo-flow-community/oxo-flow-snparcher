@@ -154,7 +154,11 @@ sample_metadata = ""
 # Library fan-out dimension (issue #18): comma-separated library/unit ids,
 # consumed by the {library} [[values]]-keyed paths and the merge gathers.
 # Default "u1" matches the single-library port exactly; multi-library
-# cohorts: --arg library_ids=u1,u2 (see [[values]] comment above).
+# cohorts: --arg library_ids=u1,u2 (see [[values]] comment above). Local
+# FASTQ inputs for a library are raw/<sample>_<library>_{1,2}.fastq.gz; the
+# legacy raw/<sample>_{1,2}.fastq.gz name is accepted only when library_ids
+# has a single entry. SRA sample groups supply one accession per library as
+# a comma-separated list aligned with library_ids.
 library_ids = "u1"
 
 [defaults]
@@ -166,7 +170,9 @@ memory = "8G"
 # the matching branch. Group names become rule-instance names — keep them
 # stable. To add other input types, add groups like:
 #
-#   # SRA inputs (download_sra -> fastp_srr): accession is required metadata
+#   # SRA inputs (download_sra -> fastp_srr): accession is required metadata;
+#   # for multiple libraries give one accession per library, comma-separated
+#   # in the same order as config.library_ids (e.g. "SRR1,SRR2")
 #   [[sample_groups]]
 #   name = "sra"
 #   samples = ["my_sra_sample"]
@@ -201,10 +207,13 @@ metadata = { input_type = "fastq" }
 # Library dimension (issue #18): upstream fans out per library_id/input_unit;
 # the port collapsed it to one unit (u1). The [[values]] table makes {library}
 # an engine fan-out dimension whose value list follows config.library_ids
-# (values_from, engine >= 0.17): the single-library default is byte-identical
-# to the pre-change port, and multi-library cohorts switch with
-# --arg library_ids=u1,u2 (or a profile). The merge chain gathers every
-# library's BAM into the per-sample merge.
+# (values_from, engine >= 0.17): the single-library default keeps the legacy
+# raw/<sample>_{1,2} reads and per-sample outputs, and multi-library cohorts switch with
+# --arg library_ids=u1,u2 (or a profile). Each library's FASTQ pair comes from
+# raw/<sample>_<library>_{1,2}.fastq.gz (or its own SRA accession), fastp/bwa/
+# markdup run per library, and the merge/fastp-stats aggregations each run once
+# per sample with a non-library expand variable so every library is gathered
+# into the single per-sample output.
 [[values]]
 name = "library"
 values = ["u1"]
@@ -365,9 +374,15 @@ conda = "envs/reference.yaml"
 name = "fastp"
 description = "Adapter detection and quality filtering of read pairs with fastp (local FASTQ inputs)"
 input = [
+    "raw/{sample}_{library}_1.fastq.gz",
+    "raw/{sample}_{library}_2.fastq.gz",
     "raw/{sample}_1.fastq.gz",
     "raw/{sample}_2.fastq.gz",
 ]
+# Per-library inputs are preferred; the historical raw/{sample}_1/2 pair is
+# accepted only when config.library_ids has one entry, so a multi-library run
+# can never silently align one FASTQ pair twice.
+optional = "any"
 output = [
     "results/filtered_fastqs/{sample}/{sample}/{library}_1.fastq.gz",
     "results/filtered_fastqs/{sample}/{sample}/{library}_2.fastq.gz",
@@ -381,18 +396,44 @@ output = [
 temporary = true
 protected_output = ["results/fastp/{sample}/{sample}/{library}.json"]
 when = "wildcard.input_type == 'fastq'"
-log = "logs/fastp/{sample}.txt"
+log = "logs/fastp/{sample}_{library}.txt"
 shell = """
 set -euo pipefail
+for f in {output}; do
+    mkdir -p "$(dirname "$f")"
+done
+mkdir -p "$(dirname "{log}")"
+rm -f {output}
+LIBS=$(printf '%s' "{config.library_ids}" | tr -d '[]"' | tr ',' ' ')
+NLIBS=$(printf '%s\n' "$LIBS" | awk '{n=0; for (i=1; i<=NF; i++) if ($i != "") n++; print n}')
+if [ -s "{input[0]}" ] && [ -s "{input[1]}" ]; then
+    SRC1="{input[0]}"
+    SRC2="{input[1]}"
+elif [ -e "{input[0]}" ] || [ -e "{input[1]}" ]; then
+    echo "ERROR: fastp: incomplete or empty per-library FASTQ pair for {sample}/{library} (need non-empty {input[0]} and {input[1]}; refusing to fall back to legacy raw/{sample}_1/2.fastq.gz)" | tee -a "{log}" >&2
+    exit 1
+elif [ -s "{input[2]}" ] && [ -s "{input[3]}" ] && [ "$NLIBS" -eq 1 ]; then
+    SRC1="{input[2]}"
+    SRC2="{input[3]}"
+else
+    echo "ERROR: fastp: no complete FASTQ pair for {sample}/{library} (expected per-library {input[0]} and {input[1]}; legacy raw/{sample}_1/2.fastq.gz is accepted only when library_ids has one entry)" | tee -a "{log}" >&2
+    exit 1
+fi
 fastp \
-    --in1 {input[0]} \
-    --in2 {input[1]} \
+    --in1 "$SRC1" \
+    --in2 "$SRC2" \
     --out1 {output[0]} \
     --out2 {output[1]} \
     --thread {threads} \
     --detect_adapter_for_pe \
     -j {output[2]} \
     -h /dev/null
+for f in {output}; do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: fastp did not produce non-empty output $f" | tee -a "{log}" >&2
+        exit 1
+    fi
+done
 """
 tags = ["qc", "trimming"]
 
@@ -406,29 +447,40 @@ conda = "envs/fastp.yaml"
 name = "download_sra"
 description = "Download SRA run as paired FASTQs (spot-order fasterq-dump, cSRA sam-dump|collate|fastq path, ENA md5-verified fallback)"
 output = [
-    "results/fastqs/{sample}/{sample}/{library}/{accession}_1.fastq.gz",
-    "results/fastqs/{sample}/{sample}/{library}/{accession}_2.fastq.gz",
+    "results/fastqs/{sample}/{sample}/{library}/{library}_1.fastq.gz",
+    "results/fastqs/{sample}/{sample}/{library}/{library}_2.fastq.gz",
 ]
 when = "wildcard.input_type == 'srr'"
-log = "logs/download_sra/{sample}/{accession}.txt"
+log = "logs/download_sra/{sample}/{library}.txt"
 shell = """
 # This rule pipes, and the default shell does not enable pipefail. Without
 # it a failing sam-dump mid-stream still leaves samtools fastq exiting 0, and
 # the rule reports success on a truncated FASTQ.
 set -euo pipefail
 
+mkdir -p "$(dirname "{log}")"
+: > "{log}"
 OUTDIR=results/fastqs/{sample}/{sample}/{library}
 mkdir -p "$OUTDIR"
 rm -f "{output[0]}" "{output[1]}"
+
+# Resolve this library's accession from the comma-separated metadata list
+# aligned with config.library_ids. A multi-library group must carry a
+# distinct accession per library; reusing one accession would duplicate reads.
+if ! ACCESSION=$(bash scripts/select_library_accession.sh "{config.library_ids}" "{accession}" "{library}" 2>> "{log}"); then
+    echo "ERROR: download_sra: could not resolve accession for sample {sample}, library {library}" | tee -a "{log}" >&2
+    exit 1
+fi
+echo "accession=${ACCESSION} library={library}" >> "{log}"
 
 # Everything this rule downloads or spills lives in one job-private
 # directory, removed on exit however the job ends. prefetch previously wrote
 # into the working directory, so concurrent jobs shared the accession namespace
 # and a sibling's cleanup could delete an in-flight download.
-WORK=$(mktemp -d "$OUTDIR/sra_{accession}_work_XXXXXX")
+WORK=$(mktemp -d "$OUTDIR/sra_${ACCESSION}_work_XXXXXX")
 # Extracted and downloaded FASTQs land in OUT, beside the outputs so the
 # final move is a rename, and only the declared pair leaves it.
-OUT="$OUTDIR/{accession}_extract"
+OUT="$OUTDIR/${ACCESSION}_extract"
 rm -rf "$OUT"
 mkdir -p "$OUT"
 trap 'rm -rf "$WORK" "$OUT"' EXIT
@@ -443,14 +495,14 @@ EXPECTED_NU=0
 EXPECTED_NS=0
 ENA_PATH=0
 
-if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
+if prefetch --max-size 1T -O "$WORK" "${ACCESSION}" 2>> {log}; then
     # prefetch lays this out as <outdir>/<accession>/<accession>.sra, with any
     # reference object the run needs alongside it. Every extractor below is
     # given the file path, so it never resolves the accession over the network.
-    SRA="$WORK/{accession}/{accession}.sra"
-    [ -f "$SRA" ] || SRA="$WORK/{accession}/{accession}.sralite"
+    SRA="$WORK/${ACCESSION}/${ACCESSION}.sra"
+    [ -f "$SRA" ] || SRA="$WORK/${ACCESSION}/${ACCESSION}.sralite"
     if [ ! -f "$SRA" ]; then
-        echo "ERROR: {accession}: prefetch exited 0 but no .sra/.sralite is present" \
+        echo "ERROR: ${ACCESSION}: prefetch exited 0 but no .sra/.sralite is present" \
              "under $WORK. Refusing to fall back to network streaming." >> {log}
         exit 1
     fi
@@ -460,7 +512,7 @@ if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
     # vdb-dump --info or unparseable routing counts must abort rather than
     # silently falling through to the spot-ordered extractor.
     if ! SRA_INFO=$(vdb-dump --info "$SRA" 2>> {log}); then
-        echo "ERROR: {accession}: vdb-dump --info failed; cannot determine SEQ/PRIM for extraction routing." >> {log}
+        echo "ERROR: ${ACCESSION}: vdb-dump --info failed; cannot determine SEQ/PRIM for extraction routing." >> {log}
         exit 1
     fi
     echo "$SRA_INFO" | grep -E '^(SEQ|REF|PRIM|SEC) ' >> {log} || true
@@ -468,17 +520,17 @@ if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
     PRIM=$(echo "$SRA_INFO" | awk -F: '$1 ~ /^PRIM/ {gsub(/[^0-9]/, "", $2); print $2; exit}')
     case "$SEQ" in
         ''|*[!0-9]*)
-            echo "ERROR: {accession}: vdb-dump --info did not report a numeric SEQ count (got '$SEQ')." >> {log}
+            echo "ERROR: ${ACCESSION}: vdb-dump --info did not report a numeric SEQ count (got '$SEQ')." >> {log}
             exit 1
             ;;
     esac
     case "$PRIM" in
         '')
             PRIM=0
-            echo "WARNING: {accession}: vdb-dump --info reported no PRIM column; assuming 0 (non-aligned/spot-ordered run)." >> {log}
+            echo "WARNING: ${ACCESSION}: vdb-dump --info reported no PRIM column; assuming 0 (non-aligned/spot-ordered run)." >> {log}
             ;;
         *[!0-9]*)
-            echo "ERROR: {accession}: vdb-dump --info did not report a numeric PRIM count (got '$PRIM')." >> {log}
+            echo "ERROR: ${ACCESSION}: vdb-dump --info did not report a numeric PRIM count (got '$PRIM')." >> {log}
             exit 1
             ;;
     esac
@@ -504,7 +556,7 @@ if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
         if ! vdb-dump -T SEQUENCE -C READ_LEN,PRIMARY_ALIGNMENT_ID,ALIGNMENT_COUNT \
                 -f tab "$SRA" 2>> {log} \
             | awk -f scripts/csra_expected_reads.awk > "$WORK/census.txt"; then
-            echo "ERROR: {accession}: could not read the SEQUENCE table to predict" \
+            echo "ERROR: ${ACCESSION}: could not read the SEQUENCE table to predict" \
                  "what sam-dump will emit." >> {log}
             exit 1
         fi
@@ -513,14 +565,14 @@ if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
         # disagreement means the table was misread, not that reads are missing.
         if [ "$(sed -n 's|^spots=||p' "$WORK/census.txt")" != "$SEQ" ] \
            || [ "$(sed -n 's|^reads_primary=||p' "$WORK/census.txt")" != "$PRIM" ]; then
-            echo "ERROR: {accession}: the census saw $(sed -n 's|^spots=||p' "$WORK/census.txt")" \
+            echo "ERROR: ${ACCESSION}: the census saw $(sed -n 's|^spots=||p' "$WORK/census.txt")" \
                  "spots and $(sed -n 's|^reads_primary=||p' "$WORK/census.txt") primary" \
                  "alignments; the run reports SEQ=$SEQ and PRIM=$PRIM." >> {log}
             exit 1
         fi
         if [ "$(sed -n 's|^spots_unmodelled=||p' "$WORK/census.txt")" != 0 ] \
            || [ "$(sed -n 's|^lines_malformed=||p' "$WORK/census.txt")" != 0 ]; then
-            echo "ERROR: {accession}: $(sed -n 's|^spots_unmodelled=||p' "$WORK/census.txt")" \
+            echo "ERROR: ${ACCESSION}: $(sed -n 's|^spots_unmodelled=||p' "$WORK/census.txt")" \
                  "spots do not hold exactly two reads" \
                  "($(sed -n 's|^lines_malformed=||p' "$WORK/census.txt") unparseable), so what" \
                  "sam-dump emits for them cannot be predicted." >> {log}
@@ -540,7 +592,7 @@ if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
                     -0 "$WORK/unpaired.fastq.gz" \
                     -s "$WORK/singleton.fastq.gz" \
                     - 2>> {log}; then
-            echo "ERROR: {accession}: the sam-dump | collate | fastq pipe failed, so the" \
+            echo "ERROR: ${ACCESSION}: the sam-dump | collate | fastq pipe failed, so the" \
                  "FASTQs are incomplete." >> {log}
             exit 1
         fi
@@ -560,7 +612,7 @@ if prefetch --max-size 1T -O "$WORK" {accession} 2>> {log}; then
             -e {threads} \
             -t "$WORK/fasterq" \
             2>&1 | tee "$WORK/fasterq-dump.log" >> {log}
-        pigz -p {threads} "$OUT"/{accession}*.fastq
+        pigz -p {threads} "$OUT"/${ACCESSION}*.fastq
 
         # 2 x SEQ is not the right expectation here: fasterq-dump drops
         # technical and zero-length reads, and a spot need not hold two
@@ -579,7 +631,7 @@ else
 
     # Land the file list before looping: a pipeline-fed loop runs in a
     # subshell, where a failure cannot stop the rule.
-    ffq --ftp {accession} 2>> {log} \
+    ffq --ftp "${ACCESSION}" 2>> {log} \
         | jq -r '.[] | .url + " " + (.md5 // "")' \
         > "$WORK/ena_files.txt"
 
@@ -590,7 +642,7 @@ else
         dest="$OUT/$(basename "$url")"
         echo "Downloading: $url" >> {log}
         if ! curl -fSL "$url" -o "$dest" >> {log} 2>&1; then
-            echo "ERROR: {accession}: download failed for $url" >> {log}
+            echo "ERROR: ${ACCESSION}: download failed for $url" >> {log}
             exit 1
         fi
         ENA_FILES=$(( ENA_FILES + 1 ))
@@ -598,7 +650,7 @@ else
             if echo "$md5  $dest" | md5sum -c - >> {log} 2>&1; then
                 echo "md5 verified: $dest" >> {log}
             else
-                echo "ERROR: {accession}: md5 mismatch for $dest; the download is" \
+                echo "ERROR: ${ACCESSION}: md5 mismatch for $dest; the download is" \
                      "corrupt or truncated." >> {log}
                 exit 1
             fi
@@ -608,12 +660,12 @@ else
     done < "$WORK/ena_files.txt"
 
     if [ "$ENA_FILES" -eq 0 ]; then
-        echo "ERROR: {accession}: prefetch failed and ffq returned no ENA files, so" \
+        echo "ERROR: ${ACCESSION}: prefetch failed and ffq returned no ENA files, so" \
              "there is nothing to download." >> {log}
         exit 1
     fi
     if [ "$ENA_NO_MD5" -ne 0 ]; then
-        echo "WARNING: {accession}: $ENA_NO_MD5 of $ENA_FILES ENA files carried no" \
+        echo "WARNING: ${ACCESSION}: $ENA_NO_MD5 of $ENA_FILES ENA files carried no" \
              "md5, so their integrity is unverified." >> {log}
     fi
 fi
@@ -621,8 +673,8 @@ fi
 # Move the pair into place; the aligned path already wrote it there. A missing
 # mate is reported by the empty-output check below.
 if [ "$ALIGNED" -eq 0 ]; then
-    [ ! -f "$OUT/{accession}_1.fastq.gz" ] || mv "$OUT/{accession}_1.fastq.gz" {output[0]}
-    [ ! -f "$OUT/{accession}_2.fastq.gz" ] || mv "$OUT/{accession}_2.fastq.gz" {output[1]}
+    [ ! -f "$OUT/${ACCESSION}_1.fastq.gz" ] || mv "$OUT/${ACCESSION}_1.fastq.gz" {output[0]}
+    [ ! -f "$OUT/${ACCESSION}_2.fastq.gz" ] || mv "$OUT/${ACCESSION}_2.fastq.gz" {output[1]}
 fi
 
 # The previous test only asked whether the output files exist. That passes
@@ -630,17 +682,17 @@ fi
 # read loss -- all of which have happened on this rule.
 N1=$(if [ -s "{output[0]}" ]; then pigz -dc "{output[0]}" | wc -l | awk '{print int($1 / 4)}'; else echo 0; fi)
 N2=$(if [ -s "{output[1]}" ]; then pigz -dc "{output[1]}" | wc -l | awk '{print int($1 / 4)}'; else echo 0; fi)
-NORPHAN=$(if [ -s "$OUT/{accession}.fastq.gz" ]; then pigz -dc "$OUT/{accession}.fastq.gz" | wc -l | awk '{print int($1 / 4)}'; else echo 0; fi)
+NORPHAN=$(if [ -s "$OUT/${ACCESSION}.fastq.gz" ]; then pigz -dc "$OUT/${ACCESSION}.fastq.gz" | wc -l | awk '{print int($1 / 4)}'; else echo 0; fi)
 NU=$(if [ -s "$WORK/unpaired.fastq.gz" ]; then pigz -dc "$WORK/unpaired.fastq.gz" | wc -l | awk '{print int($1 / 4)}'; else echo 0; fi)
 NS=$(if [ -s "$WORK/singleton.fastq.gz" ]; then pigz -dc "$WORK/singleton.fastq.gz" | wc -l | awk '{print int($1 / 4)}'; else echo 0; fi)
 echo "emitted: r1=$N1 r2=$N2 orphan=$NORPHAN unpaired=$NU singleton=$NS" >> {log}
 
 if [ "$N1" -eq 0 ] || [ "$N2" -eq 0 ]; then
-    echo "ERROR: {accession}: empty FASTQ output (r1=$N1 r2=$N2)" >> {log}
+    echo "ERROR: ${ACCESSION}: empty FASTQ output (r1=$N1 r2=$N2)" >> {log}
     exit 1
 fi
 if [ "$N1" -ne "$N2" ]; then
-    echo "ERROR: {accession}: mate files disagree (r1=$N1 r2=$N2)" >> {log}
+    echo "ERROR: ${ACCESSION}: mate files disagree (r1=$N1 r2=$N2)" >> {log}
     exit 1
 fi
 
@@ -652,7 +704,7 @@ echo "completeness: emitted=$TOTAL expected=${EXPECTED:-unknown} (${EXPECTED_SOU
 
 if [ -n "$EXPECTED" ]; then
     if [ "$TOTAL" -ne "$EXPECTED" ]; then
-        echo "ERROR: {accession}: emitted $TOTAL reads, expected $EXPECTED" \
+        echo "ERROR: ${ACCESSION}: emitted $TOTAL reads, expected $EXPECTED" \
              "($EXPECTED_SOURCE). Reads were lost or duplicated." >> {log}
         exit 1
     fi
@@ -662,7 +714,7 @@ elif [ "$ENA_PATH" -eq 1 ]; then
     # already exited on mismatch.
     echo "completeness: established by ENA md5, not by read count" >> {log}
 else
-    echo "ERROR: {accession}: could not determine the expected read count, so" \
+    echo "ERROR: ${ACCESSION}: could not determine the expected read count, so" \
          "completeness cannot be checked. The extractor probably did not run to" \
          "completion; see the log above." >> {log}
     exit 1
@@ -673,7 +725,7 @@ if [ "$ALIGNED" -eq 1 ]; then
     # surplus in -0/-s beyond the archive's prediction means collate failed to
     # pair mates as stored.
     if [ "$NU" -ne "$EXPECTED_NU" ] || [ "$NS" -ne "$EXPECTED_NS" ]; then
-        echo "ERROR: {accession}: $NU unpaired and $NS singleton reads were extracted;" \
+        echo "ERROR: ${ACCESSION}: $NU unpaired and $NS singleton reads were extracted;" \
              "the archive predicts $EXPECTED_NU and $EXPECTED_NS, so mates were not" \
              "paired as stored." >> {log}
         exit 1
@@ -695,8 +747,8 @@ conda = "envs/sra.yaml"
 name = "fastp_srr"
 description = "Adapter detection and quality filtering of downloaded SRA read pairs with fastp"
 input = [
-    "results/fastqs/{sample}/{sample}/{library}/{accession}_1.fastq.gz",
-    "results/fastqs/{sample}/{sample}/{library}/{accession}_2.fastq.gz",
+    "results/fastqs/{sample}/{sample}/{library}/{library}_1.fastq.gz",
+    "results/fastqs/{sample}/{sample}/{library}/{library}_2.fastq.gz",
 ]
 output = [
     "results/filtered_fastqs/{sample}/{sample}/{library}_1.fastq.gz",
@@ -707,9 +759,14 @@ output = [
 temporary = true
 protected_output = ["results/fastp/{sample}/{sample}/{library}.json"]
 when = "wildcard.input_type == 'srr'"
-log = "logs/fastp_srr/{sample}.txt"
+log = "logs/fastp_srr/{sample}_{library}.txt"
 shell = """
 set -euo pipefail
+for f in {output}; do
+    mkdir -p "$(dirname "$f")"
+done
+mkdir -p "$(dirname "{log}")"
+rm -f {output}
 fastp \
     --in1 {input[0]} \
     --in2 {input[1]} \
@@ -719,6 +776,12 @@ fastp \
     --detect_adapter_for_pe \
     -j {output[2]} \
     -h /dev/null
+for f in {output}; do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: fastp_srr did not produce non-empty output $f" | tee -a "{log}" >&2
+        exit 1
+    fi
+done
 """
 tags = ["qc", "trimming"]
 
@@ -745,7 +808,7 @@ input = [
 when = "(wildcard.input_type == 'fastq' || wildcard.input_type == 'srr')"
 output = ["results/bams/raw/{sample}/{sample}/{library}.bam"]
 temp_output = ["results/bams/raw/{sample}/{sample}/{library}.bam"]
-log = "logs/bwa_mem/{sample}.txt"
+log = "logs/bwa_mem/{sample}_{library}.txt"
 shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
@@ -800,9 +863,13 @@ conda = "envs/samtools.yaml"
 
 [[rules]]
 name = "merge_library_level_bams"
-description = "Merge per-library BAMs into the final sample BAM (no duplicate marking; gathers every {library})"
+description = "Merge per-library BAMs into the final sample BAM (no duplicate marking; gathers every library)"
+# The expand variable is named `lib`, not `library`: `{library}` is the
+# [[values]] table that fans out the per-library alignment chain, and reusing
+# that name here would instantiate this aggregation once per library with the
+# same outputs (lint SCI-AGG-RACE).
 expand_inputs = [
-    { pattern = "results/bams/library/{sample}/{sample}/{library}.bam", variables = { library = "config.library_ids" } }
+    { pattern = "results/bams/library/{sample}/{sample}/{lib}.bam", variables = { lib = "config.library_ids" } }
 ]
 when = "(!config.mark_duplicates || {meta.mark_duplicates} == 'false') && {meta.mark_duplicates} != 'true' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr')"
 output = ["results/bams/merged/{sample}.bam"]
@@ -811,8 +878,23 @@ shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}"
+N_IN=0
+for f in {input}; do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: merge_library_level_bams missing or empty library BAM: $f" | tee -a "{log}" >&2
+        exit 1
+    fi
+    N_IN=$((N_IN + 1))
+done
+if [ "$N_IN" -eq 0 ]; then
+    echo "ERROR: merge_library_level_bams received no library BAMs" | tee -a "{log}" >&2
+    exit 1
+fi
 samtools merge -f "{output[0]}" {input}
-[ -s "{output[0]}" ]
+if [ ! -s "{output[0]}" ]; then
+    echo "ERROR: merge_library_level_bams did not produce a BAM" | tee -a "{log}" >&2
+    exit 1
+fi
 """
 tags = ["alignment"]
 
@@ -826,7 +908,7 @@ input = ["results/bams/library/{sample}/{sample}/{library}.bam"]
 when = "(config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr')"
 output = ["results/bams/library_markdup/{sample}/{sample}/{library}.bam"]
 temp_output = ["results/bams/library_markdup/{sample}/{sample}/{library}.bam"]
-log = "logs/markdup/{sample}.txt"
+log = "logs/markdup/{sample}_{library}.txt"
 shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
@@ -862,9 +944,9 @@ conda = "envs/sambamba.yaml"
 
 [[rules]]
 name = "merge_dedup_libraries"
-description = "Merge duplicate-marked library BAMs into the final sample BAM (gathers every {library}; upstream samtools merge across library_id)"
+description = "Merge duplicate-marked library BAMs into the final sample BAM (gathers every library; upstream samtools merge across library_id)"
 expand_inputs = [
-    { pattern = "results/bams/library_markdup/{sample}/{sample}/{library}.bam", variables = { library = "config.library_ids" } }
+    { pattern = "results/bams/library_markdup/{sample}/{sample}/{lib}.bam", variables = { lib = "config.library_ids" } }
 ]
 when = "(config.mark_duplicates || {meta.mark_duplicates} == 'true') && {meta.mark_duplicates} != 'false' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr')"
 output = ["results/bams/markdup/{sample}.bam"]
@@ -873,8 +955,23 @@ shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}"
+N_IN=0
+for f in {input}; do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: merge_dedup_libraries missing or empty library BAM: $f" | tee -a "{log}" >&2
+        exit 1
+    fi
+    N_IN=$((N_IN + 1))
+done
+if [ "$N_IN" -eq 0 ]; then
+    echo "ERROR: merge_dedup_libraries received no library BAMs" | tee -a "{log}" >&2
+    exit 1
+fi
 samtools merge -f "{output[0]}" {input}
-[ -s "{output[0]}" ]
+if [ ! -s "{output[0]}" ]; then
+    echo "ERROR: merge_dedup_libraries did not produce a BAM" | tee -a "{log}" >&2
+    exit 1
+fi
 """
 tags = ["alignment"]
 
@@ -3053,8 +3150,11 @@ name = "glnexus_joint"
 description = "Jointly genotype DeepVariant gVCFs with GLnexus (DeepVariant branch)"
 input = []
 expand_inputs = [
-    { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
-    { pattern = "results/gvcfs/{sample}.g.vcf.gz.tbi", variables = { sample = "config.samples_list" } },
+    # A non-sample variable (`sid`, like clam_collect/combine_qc_metrics)
+    # makes this one cohort-level GLnexus instance gathering every sample's
+    # gVCF. Reusing `sample` here trips the engine's SCI-AGG-RACE heuristic
+    # (and a per-sample fan-out would race on the fixed output paths).
+    { pattern = "results/gvcfs/{sid}.g.vcf.gz", variables = { sid = "config.samples_list" } },
 ]
 when = "config.joint_genotyping_enabled && config.variant_tool == 'deepvariant' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
@@ -3072,6 +3172,28 @@ set -euo pipefail
 rm -f "results/vcfs/raw.vcf.gz.csi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
+: > "{log}"
+GVCFFILES=()
+N_GVCF=0
+for f in {input}; do
+    case "$f" in
+        *.g.vcf.gz)
+            GVCFFILES+=("$f")
+            N_GVCF=$((N_GVCF + 1))
+            ;;
+        *.tbi|*.csi)
+            echo "WARNING: glnexus_joint ignoring index input $f" >> "{log}"
+            ;;
+        *)
+            echo "ERROR: glnexus_joint received unexpected non-gVCF input: $f" | tee -a "{log}" >&2
+            exit 1
+            ;;
+    esac
+done
+if [ "$N_GVCF" -eq 0 ]; then
+    echo "ERROR: glnexus_joint received no gVCF inputs" | tee -a "{log}" >&2
+    exit 1
+fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/glnexus_joint_XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 glnexus_db="$WORK/GLnexus.DB"
@@ -3080,7 +3202,7 @@ if [ "$glnexus_mem_gbytes" -lt 1 ]; then
     glnexus_mem_gbytes=1
 fi
 glnexus_cli --dir "$glnexus_db" --mem-gbytes "$glnexus_mem_gbytes" \\
-    --config DeepVariant --threads {threads} {input} 2> {log} \\
+    --config DeepVariant --threads {threads} "${GVCFFILES[@]}" 2>> {log} \\
     | bcftools view -Oz -o "$WORK/raw.vcf.gz" - 2>> {log}
 bcftools index -f -t "$WORK/raw.vcf.gz" 2>> {log}
 if [ ! -s "$WORK/raw.vcf.gz" ] || [ ! -s "$WORK/raw.vcf.gz.tbi" ]; then
@@ -3103,8 +3225,9 @@ name = "glnexus_joint_long"
 description = "Jointly genotype DeepVariant gVCFs with GLnexus (long-contig CSI; consumes the CSI-archived gVCFs)"
 input = []
 expand_inputs = [
-    { pattern = "results/gvcfs/{sample}.g.vcf.gz", variables = { sample = "config.samples_list" } },
-    { pattern = "results/gvcfs/{sample}.g.vcf.gz.csi", variables = { sample = "config.samples_list" } },
+    # Non-sample variable so this is one cohort-level aggregation instance
+    # (see glnexus_joint).
+    { pattern = "results/gvcfs/{sid}.g.vcf.gz", variables = { sid = "config.samples_list" } },
 ]
 when = "config.joint_genotyping_enabled && config.variant_tool == 'deepvariant' && (config.long_contig_mode == true)"
 output = [
@@ -3122,6 +3245,28 @@ set -euo pipefail
 rm -f "results/vcfs/raw.vcf.gz.tbi"
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f "{output[0]}" "{output[1]}"
+: > "{log}"
+GVCFFILES=()
+N_GVCF=0
+for f in {input}; do
+    case "$f" in
+        *.g.vcf.gz)
+            GVCFFILES+=("$f")
+            N_GVCF=$((N_GVCF + 1))
+            ;;
+        *.tbi|*.csi)
+            echo "WARNING: glnexus_joint_long ignoring index input $f" >> "{log}"
+            ;;
+        *)
+            echo "ERROR: glnexus_joint_long received unexpected non-gVCF input: $f" | tee -a "{log}" >&2
+            exit 1
+            ;;
+    esac
+done
+if [ "$N_GVCF" -eq 0 ]; then
+    echo "ERROR: glnexus_joint_long received no gVCF inputs" | tee -a "{log}" >&2
+    exit 1
+fi
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/glnexus_joint_long_XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 glnexus_db="$WORK/GLnexus.DB"
@@ -3130,7 +3275,7 @@ if [ "$glnexus_mem_gbytes" -lt 1 ]; then
     glnexus_mem_gbytes=1
 fi
 glnexus_cli --dir "$glnexus_db" --mem-gbytes "$glnexus_mem_gbytes" \\
-    --config DeepVariant --threads {threads} {input} 2> {log} \\
+    --config DeepVariant --threads {threads} "${GVCFFILES[@]}" 2>> {log} \\
     | bcftools view -Oz -o "$WORK/raw.vcf.gz" - 2>> {log}
 bcftools index -f -c "$WORK/raw.vcf.gz" 2>> {log}
 if [ ! -s "$WORK/raw.vcf.gz" ] || [ ! -s "$WORK/raw.vcf.gz.csi" ]; then
@@ -3157,11 +3302,76 @@ conda = "envs/glnexus.yaml"
 # engine cannot know the contig list until index_reference has run, so
 # bcftools_regions is an output_pattern producer (one marker file per
 # contig) and bcftools_call is a deferred consumer instantiated once per
-# discovered region. The cohort BAM list is resolved per sample in the
-# shell (markdup -> merged -> external priority, mirroring upstream's
-# get_final_bam); the declared BAM-dir globs order the calls behind every
-# BAM-producing branch via DAG edges.
+# discovered region. bcftools_final_bam selects each sample's final BAM
+# from config/metadata routing (mirroring upstream get_final_bam) into one
+# declared per-sample symlink, so a stale BAM from a previously enabled branch
+# can never win by file-existence priority; bcftools_call consumes those
+# selected links via its declared glob.
 # ---------------------------------------------------------------------------
+
+[[rules]]
+name = "bcftools_final_bam"
+description = "Select the configured per-sample final BAM for bcftools calling (config/metadata routing, never stale-file existence priority)"
+input = [
+    "results/bams/merged/{sample}.bam",
+    "results/bams/merged/{sample}.bam.csi",
+    "results/bams/markdup/{sample}.bam",
+    "results/bams/markdup/{sample}.bam.csi",
+    "results/bams/input/{sample}.bam",
+    "results/bams/input/{sample}.bam.csi",
+]
+# Only the configured branch exists at run time; optional=any lets the rule
+# wait on whichever BAM producer is active without requiring the other
+# branches' outputs.
+optional = "any"
+when = "config.variant_tool == 'bcftools' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr' || wildcard.input_type == 'bam')"
+output = [
+    "results/bcftools/final/{sample}.bam",
+    "results/bcftools/final/{sample}.bam.csi",
+]
+log = "logs/bcftools_final_bam/{sample}.txt"
+shell = """
+set -euo pipefail
+mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
+rm -f "{output[0]}" "{output[1]}"
+: > "{log}"
+INPUT_TYPE="{wildcard.input_type}"
+META_MD="{meta.mark_duplicates}"
+DEFAULT_MD="{config.mark_duplicates}"
+case "$META_MD" in
+    true) USE_MARKDUP=1 ;;
+    false) USE_MARKDUP=0 ;;
+    *)
+        case "$DEFAULT_MD" in
+            true|True|1) USE_MARKDUP=1 ;;
+            *) USE_MARKDUP=0 ;;
+        esac
+        ;;
+esac
+if [ "$INPUT_TYPE" = "bam" ]; then
+    SRC="results/bams/input/{sample}.bam"
+elif [ "$USE_MARKDUP" -eq 1 ]; then
+    SRC="results/bams/markdup/{sample}.bam"
+else
+    SRC="results/bams/merged/{sample}.bam"
+fi
+SRC_IDX="${SRC}.csi"
+echo "input_type=$INPUT_TYPE meta_mark_duplicates=$META_MD config_mark_duplicates=$DEFAULT_MD use_markdup=$USE_MARKDUP source=$SRC index=$SRC_IDX" >> "{log}"
+if [ ! -s "$SRC" ] || [ ! -s "$SRC_IDX" ]; then
+    echo "ERROR: bcftools_final_bam selected missing or empty BAM/index: $SRC $SRC_IDX" | tee -a "{log}" >&2
+    exit 1
+fi
+ln -s "$PWD/$SRC" "{output[0]}"
+ln -s "$PWD/$SRC_IDX" "{output[1]}"
+if [ ! -s "{output[0]}" ] || [ ! -s "{output[1]}" ]; then
+    echo "ERROR: bcftools_final_bam did not create readable selected BAM/index links" | tee -a "{log}" >&2
+    exit 1
+fi
+"""
+tags = ["variant-calling"]
+
+[rules.environment]
+conda = "envs/coreutils.yaml"
 
 [[rules]]
 name = "bcftools_regions"
@@ -3203,9 +3413,8 @@ description = "Per-region cohort mpileup + call (bcftools caller)"
 input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/vcfs/regions/{region}.txt",
-    "results/bams/merged/*.bam",
-    "results/bams/markdup/*.bam",
-    "results/bams/input/*.bam",
+    "results/bcftools/final/*.bam",
+    "results/bcftools/final/*.bam.csi",
 ]
 when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == false)"
 depends_on = ["resolve_long_contig_mode"]
@@ -3231,17 +3440,18 @@ BAMS=()
 RG=()
 N_BAMS=0
 for s in $(echo "{config.samples_list}" | tr ',' ' '); do
-    if [ -f "results/bams/markdup/$s.bam" ]; then
-        BAMS+=("results/bams/markdup/$s.bam"); RG+=("results/bams/markdup/$s.bam" "$s"); N_BAMS=$((N_BAMS + 1))
-    elif [ -f "results/bams/merged/$s.bam" ]; then
-        BAMS+=("results/bams/merged/$s.bam"); RG+=("results/bams/merged/$s.bam" "$s"); N_BAMS=$((N_BAMS + 1))
-    elif [ -f "results/bams/input/$s.bam" ]; then
-        BAMS+=("results/bams/input/$s.bam"); RG+=("results/bams/input/$s.bam" "$s"); N_BAMS=$((N_BAMS + 1))
+    p="results/bcftools/final/$s.bam"
+    if [ -s "$p" ]; then
+        if [ ! -s "$p.csi" ]; then
+            echo "ERROR: selected final BAM lacks its .csi index: $p.csi" | tee -a {log} >&2
+            exit 1
+        fi
+        BAMS+=("$p"); RG+=("$p" "$s"); N_BAMS=$((N_BAMS + 1))
     fi
 done
 if [ "$N_BAMS" -eq 0 ]; then
-    echo "no final BAM found for any sample — skipping bcftools_call for region {region}" >> {log}
-    exit 0
+    echo "ERROR: no final BAM found for any sample — failing bcftools_call for region {region}" | tee -a {log} >&2
+    exit 1
 fi
 # mpileup names samples by the BAMs' read-group SM, and merges BAMs that
 # share one. -G assigns every read in each BAM to its sample_id (v2.3.0).
@@ -3285,9 +3495,8 @@ description = "Per-region cohort mpileup + call (bcftools caller, long-contig CS
 input = [
     "results/reference/{config.reference_name}.fa.gz.fai",
     "results/vcfs/regions/{region}.txt",
-    "results/bams/merged/*.bam",
-    "results/bams/markdup/*.bam",
-    "results/bams/input/*.bam",
+    "results/bcftools/final/*.bam",
+    "results/bcftools/final/*.bam.csi",
 ]
 when = "config.variant_tool == 'bcftools' && (config.long_contig_mode == true)"
 output = [
@@ -3313,17 +3522,18 @@ BAMS=()
 RG=()
 N_BAMS=0
 for s in $(echo "{config.samples_list}" | tr ',' ' '); do
-    if [ -f "results/bams/markdup/$s.bam" ]; then
-        BAMS+=("results/bams/markdup/$s.bam"); RG+=("results/bams/markdup/$s.bam" "$s"); N_BAMS=$((N_BAMS + 1))
-    elif [ -f "results/bams/merged/$s.bam" ]; then
-        BAMS+=("results/bams/merged/$s.bam"); RG+=("results/bams/merged/$s.bam" "$s"); N_BAMS=$((N_BAMS + 1))
-    elif [ -f "results/bams/input/$s.bam" ]; then
-        BAMS+=("results/bams/input/$s.bam"); RG+=("results/bams/input/$s.bam" "$s"); N_BAMS=$((N_BAMS + 1))
+    p="results/bcftools/final/$s.bam"
+    if [ -s "$p" ]; then
+        if [ ! -s "$p.csi" ]; then
+            echo "ERROR: selected final BAM lacks its .csi index: $p.csi" | tee -a {log} >&2
+            exit 1
+        fi
+        BAMS+=("$p"); RG+=("$p" "$s"); N_BAMS=$((N_BAMS + 1))
     fi
 done
 if [ "$N_BAMS" -eq 0 ]; then
-    echo "no final BAM found for any sample — skipping bcftools_call_long for region {region}" >> {log}
-    exit 0
+    echo "ERROR: no final BAM found for any sample — failing bcftools_call_long for region {region}" | tee -a {log} >&2
+    exit 1
 fi
 READ_GROUPS="$WORK/read_groups.tsv"
 printf '*\\t%s\\t%s\\n' "${RG[@]}" > "$READ_GROUPS"
@@ -3598,7 +3808,11 @@ conda = "envs/bcftools.yaml"
 [[rules]]
 name = "collect_fastp_stats"
 description = "Aggregate fastp per-unit stats into a per-sample JSON"
-input = ["results/fastp/{sample}/{sample}/{library}.json"]
+# Gather every library's JSON in one per-sample instance (`lib` avoids the
+# `{library}` [[values]] fanout that would race on the fixed output path).
+expand_inputs = [
+    { pattern = "results/fastp/{sample}/{sample}/{lib}.json", variables = { lib = "config.library_ids" } }
+]
 when = "(wildcard.input_type == 'fastq' || wildcard.input_type == 'srr')"
 output = ["results/qc_metrics/fastp/{sample}.json"]
 log = "logs/collect_fastp_stats/{sample}.txt"
@@ -3722,8 +3936,8 @@ name = "combine_qc_metrics"
 description = "Combine per-sample QC stats into the final TSV report"
 input = []
 expand_inputs = [
-    { pattern = "results/qc_metrics/fastp/{sample}.json", variables = { sample = "config.samples_list" } },
-    { pattern = "results/qc_metrics/bam/{sample}.json", variables = { sample = "config.samples_list" } },
+    { pattern = "results/qc_metrics/fastp/{sid}.json", variables = { sid = "config.samples_list" } },
+    { pattern = "results/qc_metrics/bam/{sid}.json", variables = { sid = "config.samples_list" } },
 ]
 output = ["results/qc_metrics/qc_report.tsv"]
 log = "logs/combine_qc_metrics.txt"
@@ -3835,10 +4049,14 @@ conda = "envs/mosdepth.yaml"
 
 [[rules]]
 name = "clam_collect"
-description = "Collect per-sample depth data from D4 files into a Zarr store"
+description = "Collect per-sample depth data from D4 files into one Zarr store"
 input = []
+# Use a non-sample variable name and no {sample} token anywhere in this rule:
+# the shell must be one cohort-level instance that gathers every sample's D4
+# file. A per-sample fanout here would delete and rewrite the same Zarr store
+# concurrently (lint SCI-AGG-RACE).
 expand_inputs = [
-    { pattern = "results/callable_sites/depths/{sample}.per-base.d4", variables = { sample = "config.samples_list" } },
+    { pattern = "results/callable_sites/depths/{sid}.per-base.d4", variables = { sid = "config.samples_list" } },
 ]
 when = "config.callable_sites_enabled"
 output = ["results/callable_sites/depths.zarr"]
@@ -3851,12 +4069,17 @@ rm -rf "{output[0]}"
 # Name the samples explicitly: without a samples file clam names each sample
 # by its file name up to the first dot, so sample_id ind.1 would become "ind"
 # (upstream v2.3.0 clam_collect samples-file fix). The d4 names are
-# {sample}.per-base.d4, so stripping that suffix recovers the exact sample id.
+# <sample>.per-base.d4, so stripping that suffix recovers the exact sample id.
 SAMPLES=$(mktemp "${TMPDIR:-/tmp}/clam_samples_XXXXXX.tsv")
-trap 'rm -f "$SAMPLES";' EXIT
+OUT_CLEAN="{output[0]}"
+trap 'rc=$?; rm -f "$SAMPLES"; if [ "$rc" -ne 0 ]; then rm -rf "$OUT_CLEAN"; fi' EXIT
 printf 'sample_name\\tfile_path\\n' > "$SAMPLES"
 N_SAMPLES=0
-for f in {input}; do
+for f in $(printf '%s\\n' {input} | LC_ALL=C sort); do
+    if [ ! -s "$f" ]; then
+        echo "ERROR: clam_collect missing or empty depth file: $f" | tee -a "{log}" >&2
+        exit 1
+    fi
     printf '%s\\t%s\\n' "$(basename "$f" .per-base.d4)" "$f" >> "$SAMPLES"
     N_SAMPLES=$((N_SAMPLES + 1))
 done
@@ -3869,7 +4092,11 @@ clam collect \
     -t {threads} \
     --samples "$SAMPLES" \
     &> {log}
-[ -e "{output[0]}" ]
+if [ ! -d "{output[0]}" ] || [ -z "$(find "{output[0]}" -type f -size +0c -print -quit)" ]; then
+    rm -rf "{output[0]}"
+    echo "ERROR: clam_collect produced no non-empty Zarr store at {output[0]}" | tee -a "{log}" >&2
+    exit 1
+fi
 """
 tags = ["callable-sites"]
 
@@ -3910,6 +4137,8 @@ shell = """
 set -euo pipefail
 mkdir -p results/callable_sites "$(dirname "{log}")"
 rm -rf "{output[0]}"
+OUT_CLEAN="{output[0]}"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -rf "$OUT_CLEAN"; fi' EXIT
 threshold() { awk -F '\t' -v key="$1" '$1 == key {print $2}' {input[1]}; }
 MIN_DEPTH=$(threshold min_sample_depth)
 MIN_PROP=$(threshold clam_min_proportion)
@@ -3928,7 +4157,11 @@ clam loci \
     --max-mean-depth "$MAX_MEAN" \
     {input[0]} \
     &> {log}
-[ -e "{output[0]}" ]
+if [ ! -d "{output[0]}" ] || [ -z "$(find "{output[0]}" -type f -size +0c -print -quit)" ]; then
+    rm -rf "{output[0]}"
+    echo "ERROR: clam_loci produced no non-empty Zarr store at {output[0]}" | tee -a "{log}" >&2
+    exit 1
+fi
 """
 tags = ["callable-sites"]
 
@@ -3962,18 +4195,21 @@ temporary = true
 log = "logs/genmap_index.txt"
 shell = """
 set -euo pipefail
+mkdir -p results/callable_sites "$(dirname "{log}")"
+rm -rf "{output[0]}"
+: > "{log}"
 
-# Decompress into a job-private directory: the shared path can be a FASTA
-# another job or the user owns, and this job must not overwrite or delete it
-# (upstream v2.3.0 genmap_index WORK-dir fix).
-WORK=$(mktemp -d "results/callable_sites/genmap_index_work_XXXXXX")
-trap 'rm -rf "$WORK"' EXIT
+# Decompress into a job-private directory under TMPDIR (not results/): the
+# shared path can be a FASTA another job or the user owns, and this job must
+# not overwrite or delete it (upstream v2.3.0 genmap_index WORK-dir fix).
+OUT_CLEAN="{output[0]}"
+WORK=$(mktemp -d "${TMPDIR:-/tmp}/genmap_index_XXXXXX")
+trap 'rc=$?; rm -rf "$WORK"; if [ "$rc" -ne 0 ]; then rm -rf "$OUT_CLEAN"; fi' EXIT
 REF_FASTA="$WORK/$(basename "{input[0]}" .gz)"
 
 gunzip -c "{input[0]}" > "$REF_FASTA"
 SIZE_BYTES=$(wc -c < "$REF_FASTA" | tr -d '[:space:]')
 
-: > "{log}"
 echo "Decompressed FASTA size (bytes): $SIZE_BYTES" >> "{log}"
 
 if (( SIZE_BYTES > 5368709120 )); then
@@ -3987,6 +4223,20 @@ elif (( SIZE_BYTES > 2147483648 )); then
 else
     echo "GenMap index mode: default (divsufsort)" >> "{log}"
     genmap index -F "$REF_FASTA" -I "{output[0]}" >> "{log}" 2>&1
+fi
+if [ -f "{output[0]}" ]; then
+    INDEX_OK=0
+    if [ -s "{output[0]}" ]; then INDEX_OK=1; fi
+elif [ -d "{output[0]}" ]; then
+    INDEX_OK=0
+    if [ -n "$(find "{output[0]}" -mindepth 1 -type f -size +0c -print -quit)" ]; then INDEX_OK=1; fi
+else
+    INDEX_OK=0
+fi
+if [ "$INDEX_OK" -ne 1 ]; then
+    rm -rf "{output[0]}"
+    echo "ERROR: genmap_index produced no non-empty index at {output[0]}" | tee -a "{log}" >&2
+    exit 1
 fi
 """
 tags = ["callable-sites"]
@@ -4005,6 +4255,8 @@ shell = """
 set -euo pipefail
 mkdir -p results/callable_sites "$(dirname "{log}")"
 rm -f "{output[0]}"
+OUT_CLEAN="{output[0]}"
+trap 'rc=$?; if [ "$rc" -ne 0 ]; then rm -f "$OUT_CLEAN"; fi' EXIT
 genmap map \
     -K {config.callable_sites_kmer} \
     -E 2 \
@@ -4039,6 +4291,10 @@ trap 'rm -rf "$WORK";' EXIT
 awk -v min={config.callable_sites_min_score} '$4 >= min {print $1"\\t"$2"\\t"$3}' {input[0]} 2> {log} \
     | bedtools sort -i - 2>> {log} \
     | bedtools merge -d {config.callable_sites_merge_distance} -i - > "$WORK/mappability.bed" 2>> {log}
+if [ ! -s "$WORK/mappability.bed" ]; then
+    echo "ERROR: mappability_bed produced an empty BED (no regions passed min_score={config.callable_sites_min_score})" | tee -a {log} >&2
+    exit 1
+fi
 mv "$WORK/mappability.bed" "{output[0]}"
 """
 tags = ["callable-sites"]
@@ -4069,6 +4325,10 @@ trap 'rm -rf "$WORK";' EXIT
 (cat {input[0]} | bedtools intersect -a - -b {input[1]}) 2> {log} \
     | bedtools sort -i - 2>> {log} \
     | bedtools merge -i - > "$WORK/callable_sites.bed" 2>> {log}
+if [ ! -s "$WORK/callable_sites.bed" ]; then
+    echo "ERROR: callable_sites_bed produced an empty BED (coverage and mappability did not intersect)" | tee -a {log} >&2
+    exit 1
+fi
 mv "$WORK/callable_sites.bed" "{output[0]}"
 """
 tags = ["callable-sites"]

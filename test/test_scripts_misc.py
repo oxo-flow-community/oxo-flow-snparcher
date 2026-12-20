@@ -236,6 +236,71 @@ class MapfileAndMetricsScriptsTest(unittest.TestCase):
             self.assertEqual(by_sample["sample1"][4:], ["100", "98.00", "2", "2.00", "96.00", "10.50", "900"])
             self.assertEqual(by_sample["sample2"][1:4], ["NA", "NA", "NA"])
             self.assertEqual(by_sample["sample2"][8], "NA")
+            # collect_fastp_stats must reject an empty input list rather than
+            # silently emitting a zero-read JSON.
+            p = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "collect_fastp_stats.py"),
+                 str(sample_json)],
+                capture_output=True, text=True,
+            )
+            self.assertNotEqual(p.returncode, 0)
+
+
+class LibraryAccessionSelectionTest(unittest.TestCase):
+    SCRIPT = ROOT / "scripts" / "select_library_accession.sh"
+
+    def run_select(self, library_ids, accessions, library):
+        return subprocess.run(
+            ["bash", str(self.SCRIPT), library_ids, accessions, library],
+            capture_output=True, text=True,
+        )
+
+    def test_selects_per_library_accession_and_rejects_mismatches(self):
+        p = self.run_select("u1,u2", "SRR111,SRR222", "u1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "SRR111")
+        p = self.run_select("u1,u2", "SRR111,SRR222", "u2")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "SRR222")
+        p = self.run_select("u1", "SRR111", "u1")
+        self.assertEqual(p.returncode, 0, p.stderr)
+        self.assertEqual(p.stdout.strip(), "SRR111")
+        for args in (("u1,u2", "SRR111", "u1"),
+                     ("u1,u2", "SRR111,SRR222", "u3"),
+                     ("", "SRR111", "u1")):
+            with self.subTest(args=args):
+                p = self.run_select(*args)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("ERROR:", p.stderr)
+
+    def test_rejects_explicit_duplicate_accessions(self):
+        for args in (("u1,u2", "SRR111,SRR111", "u1"),
+                     ("u1, u2", "SRR111, SRR111", "u2")):
+            with self.subTest(args=args):
+                p = self.run_select(*args)
+                self.assertNotEqual(p.returncode, 0)
+                self.assertIn("duplicate accession", p.stderr)
+                self.assertIn("SRR111", p.stderr)
+
+    def test_accepts_whitespace_and_toml_array_library_ids(self):
+        for libids in ("u1 u2", '["u1", "u2"]'):
+            with self.subTest(libids=libids):
+                p = self.run_select(libids, "SRR111,SRR222", "u2")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout.strip(), "SRR222")
+                p = self.run_select(libids, "SRR111,SRR222", "u1")
+                self.assertEqual(p.returncode, 0, p.stderr)
+                self.assertEqual(p.stdout.strip(), "SRR111")
+
+
+class ReadmeDeviationTest(unittest.TestCase):
+    def test_deviation_5_reflects_bam_only_and_gvcf_plan_behavior(self):
+        text = (ROOT / "README.md").read_text()
+        self.assertNotIn("For bam/gvcf cohorts the expands fail at plan time", text)
+        self.assertNotIn("results/fastp/{sample}/{sample}/u1.json", text)
+        self.assertIn("bam-only groups produce only the BAM JSON", text)
+        self.assertIn("bam-only groups from `mosdepth_external`", text)
+        self.assertIn("Pure gvcf cohorts have no fastp/BAM-QC or depth producer", text)
 
 
 if __name__ == "__main__":
