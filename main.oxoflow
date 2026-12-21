@@ -161,6 +161,15 @@ sample_metadata = ""
 # a comma-separated list aligned with library_ids.
 library_ids = "u1"
 
+[wildcard_constraints]
+# Multi-library SRA groups carry one accession per library as a comma-separated
+# list aligned with config.library_ids (e.g. "SRR111,SRR222"); download_sra
+# resolves the per-library accession with scripts/select_library_accession.sh.
+# Constrain the metadata value to accession-safe characters plus commas so the
+# comma list passes oxo-flow >= 0.38 wildcard-injection validation and stays
+# shell-safe (the value is interpolated into a double-quoted shell argument).
+accession = "^[A-Za-z0-9._/-]+(,[A-Za-z0-9._/-]+)*$"
+
 [defaults]
 memory = "8G"
 
@@ -3319,10 +3328,15 @@ input = [
     "results/bams/markdup/{sample}.bam.csi",
     "results/bams/input/{sample}.bam",
     "results/bams/input/{sample}.bam.csi",
+    "{config.reference_source}",
 ]
 # Only the configured branch exists at run time; optional=any lets the rule
 # wait on whichever BAM producer is active without requiring the other
-# branches' outputs.
+# branches' outputs. The reference source is an unconditional on-disk input so
+# oxo-flow >= 0.38 (which resolves optional inputs against files already on
+# disk before planned producers run) still schedules this rule on a clean tree;
+# the shell keeps selecting exactly one configured branch and fails closed if
+# that branch's BAM/index is missing.
 optional = "any"
 when = "config.variant_tool == 'bcftools' && (wildcard.input_type == 'fastq' || wildcard.input_type == 'srr' || wildcard.input_type == 'bam')"
 output = [

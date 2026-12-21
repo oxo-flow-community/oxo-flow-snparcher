@@ -103,13 +103,21 @@ grep -qE "would (execute|run)" /tmp/oxo-dryrun-$$.txt
 
 echo "==> per-sample mark_duplicates override dry-run (metadata_file)"
 md=$(mktemp -d)
+# oxo-flow >= 0.38 resolves conda specs, scripts and relative inputs from the
+# workflow directory and fails closed when they are missing. Stage the
+# repo-relative assets into the temp workflow dir (without copying them).
+ln -s "$PWD/envs" "$md/envs"
+ln -s "$PWD/scripts" "$md/scripts"
+ln -s "$PWD/raw" "$md/raw"
+mkdir -p "$md/test"
+ln -s "$PWD/test/fixtures" "$md/test/fixtures"
 awk '/^author =/{print; print "metadata_file = \"samples.tsv\""; next} {print}' main.oxoflow > "$md/main.oxoflow"
 printf 'sample\tmark_duplicates\nsample1\ttrue\nsample2\tfalse\n' > "$md/samples.tsv"
 "$OXO" dry-run "$md/main.oxoflow" --samples first:2 mark_duplicates=false > /tmp/oxo-meta-$$.txt 2>&1
 grep -q "markdup_library_library_u1_cohort_sample1.*\[run" /tmp/oxo-meta-$$.txt || { echo "per-sample markdup override not applied (sample1)"; exit 1; }
 # Engines before 0.17 predate [[values]] values_from wiring: there the merge
 # gather instance has no library infix, while 0.17+ (including the pinned
-# v0.36.1 CI engine) fans it out as ..._library_u1_.... Accept both eras.
+# v0.38.0 CI engine) fans it out as ..._library_u1_.... Accept both eras.
 grep -qE "merge_library_level_bams(_library_u1)?_cohort_sample2.*\[run" /tmp/oxo-meta-$$.txt || { echo "per-sample nomarkdup override not applied (sample2)"; exit 1; }
 # The row wins BOTH directions: with config mark_duplicates=true, sample2's
 # row `false` must still take the no-markdup path (global true overridden).
