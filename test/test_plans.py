@@ -39,6 +39,10 @@ class PlanCase(unittest.TestCase):
         shutil.copy2(ROOT / "main.oxoflow", self.tmp / "main.oxoflow")
         for name in ("envs", "scripts", "test", "raw"):
             (self.tmp / name).symlink_to(ROOT / name)
+        # Tiny plan-time fixtures for declared external-BAM/gVCF source inputs
+        # (oxo-flow >= 0.38 fails dry-run closed on missing source paths).
+        (self.tmp / "input.bam").write_bytes(b"BAM\x01")
+        (self.tmp / "input.g.vcf.gz").write_bytes(b"gvcf")
 
     def tearDown(self):
         self.tmp_obj.cleanup()
@@ -822,8 +826,67 @@ metadata = { input_type = "srr", accession = "SRR111,SRR222" }'''
             self.assertIn(f"results/fastqs/s1/s1/{lib}/{lib}_1.fastq.gz", cmd)
             self.assertIn(f"results/filtered_fastqs/s1/s1/{lib}_1.fastq.gz", cmd)
 
+    def test_multi_library_srr_constraint_mutation_and_unsafe_rejected(self):
+        text = (self.tmp / "main.oxoflow").read_text()
+        self.assertIn("[wildcard_constraints]", text)
+        self.assertIn('accession = "^[A-Za-z0-9._/-]+(,[A-Za-z0-9._/-]+)*$"', text)
+        srr = '''[[sample_groups]]
+name = "srr"
+samples = ["s1"]
+metadata = { input_type = "srr", accession = "SRR111,SRR222" }'''
+        # mutation: removing the constraint lets 0.38 reject the comma list
+        mutated = text.replace('accession = "^[A-Za-z0-9._/-]+(,[A-Za-z0-9._/-]+)*$"\n', "")
+        self.assertNotEqual(mutated, text)
+        wf_mut = self.write("srr-multi-noconstraint.oxoflow",
+                            mutated.replace(SAMPLE_BLOCK, srr))
+        proc = self.run_plan_text(["library_ids=u1,u2"],
+                                  workflow=wf_mut.name, samples="first:1")
+        self.assertNotEqual(proc.returncode, 0)
+        self.assertIn("WILDCARD_INJECTION", proc.stdout + proc.stderr)
+        self.assertIn("SRR111,SRR222", proc.stdout + proc.stderr)
+        # unsafe characters never reach a rendered shell command: the declared
+        # constraint filters the metadata value out of the plan entirely.
+        bad = srr.replace("SRR111,SRR222", "SRR111;touch")
+        wf_bad = self.custom_workflow("srr-bad.oxoflow", SAMPLE_BLOCK, bad)
+        proc = self.run_plan_text(["library_ids=u1"], workflow=wf_bad,
+                                  samples="first:1")
+        self.assertNotIn("SRR111;touch", proc.stdout)
+        if proc.returncode == 0:
+            data_bad = self.run_plan(["library_ids=u1"], workflow=wf_bad,
+                                     samples="first:1")
+            self.assert_not_run(data_bad, "download_sra")
+            self.assertFalse(any("SRR111;touch" in (e.get("command") or "")
+                                 for e in data_bad["plan"]))
+
 
 class BcftoolsSelectionPlanTest(PlanCase):
+    def test_clean_tree_0_38_schedules_bcftools_final_bam_selected_branch(self):
+        """The selected bcftools final-BAM branch must plan on a clean tree."""
+        for md in ("false", "true"):
+            with self.subTest(mark_duplicates=md):
+                data = self.run_plan(["variant_tool=bcftools", f"mark_duplicates={md}"])
+                self.assertTrue(data.get("runnable"), data.get("missing_inputs"))
+                self.assertEqual(data.get("missing_inputs"), [])
+                opt = [x["rule"] for x in data.get("optional_skipped", [])]
+                self.assertNotIn("bcftools_final_bam_cohort_sample1", opt)
+                hits = [e for e in data["plan"]
+                        if rule_base(e["name"]) == "bcftools_final_bam"]
+                self.assertEqual(len(hits), 1, hits)
+                self.assertEqual(hits[0]["status"], "run", hits[0].get("reason"))
+                src = "results/bams/markdup/sample1.bam" if md == "true" else "results/bams/merged/sample1.bam"
+                self.assertIn(f'SRC="{src}"', hits[0]["command"])
+        bam = '''[[sample_groups]]
+name = "ext"
+samples = ["b1"]
+metadata = { input_type = "bam", bam_path = "input.bam" }'''
+        wf = self.custom_workflow("srr-ext-bcf.oxoflow", SAMPLE_BLOCK, bam)
+        data = self.run_plan(["variant_tool=bcftools"], workflow=wf)
+        hits = [e for e in data["plan"]
+                if rule_base(e["name"]) == "bcftools_final_bam"]
+        self.assertEqual(len(hits), 1, hits)
+        self.assertEqual(hits[0]["status"], "run", hits[0].get("reason"))
+        self.assertIn('SRC="results/bams/input/b1.bam"', hits[0]["command"])
+
     def test_bcftools_final_bam_uses_per_sample_metadata_route(self):
         wf = self.custom_workflow(
             "bcftools-meta.oxoflow",
