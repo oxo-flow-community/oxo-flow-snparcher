@@ -156,10 +156,10 @@ sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16, sambamba 1.0.1, bedtools
 0.4.30, ml-dtypes 0.3.2, numpy 1.26.4, scipy 1.14.0, protobuf 4.21.9,
 absl-py 2.1.0, etils 1.7.0, intervaltree 3.1.0, ml_collections 0.1.1,
 psutil 5.9.8, pandas 1.3.4, scikit-learn 1.0.2, pysam 0.20.0, Pillow 9.5.0,
-altair 5.5.0, jsonschema 4.17.3, PyYAML 6.0.2 and the remaining pinned
-runtime/transitive requirements; conda supplies Python 3.10.14,
-samtools/bcftools 1.15.1, parallel 20260922 and unzip 6.0 (the spec's pip
-block is the full closed list). It also pins its wheel build backend
+altair 5.5.0, jsonschema 4.17.3, PyYAML 6.0.2, ipython 8.22.2 and the
+remaining pinned runtime/transitive requirements; conda supplies Python
+3.10.14, samtools/bcftools 1.15.1, parallel 20260922, crcmod 1.7 and unzip
+6.0 (the spec's pip block is the full closed list). It also pins its wheel build backend
 (`setuptools==70.3.0`, `wheel==0.44.0`) and its GCS artifact manifest
 (`artifacts.json`: generation + md5 per object); its helper-bundle SHA-256 is
 embedded in the spec so `_tools` edits change the env hash.

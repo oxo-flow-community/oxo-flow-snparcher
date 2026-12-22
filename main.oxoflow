@@ -1706,7 +1706,7 @@ gatk SplitIntervals \
     --subdivision-mode INTERVAL_SUBDIVISION \
     --interval-merging-rule OVERLAPPING_ONLY \
     >> {log} 2>&1
-python scripts/interval_list_tools.py split-db \
+python3 scripts/interval_list_tools.py split-db \
     --input-dir "$raw_dir" \
     --output-dir results/intervals/db \
     --fof results/intervals/db/intervals.txt \
@@ -1761,7 +1761,7 @@ export TILEDB_DISABLE_FILE_LOCKING=1
 DB_DIR="results/gatk_genomics_db/L{db_interval}"
 rm -rf "$DB_DIR"
 trap 'rm -rf "$DB_DIR";' EXIT
-MERGE_CONTIGS_ARG=$(python scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
+MERGE_CONTIGS_ARG=$(python3 scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
     --input {input[4]} \\
     --threshold 50 2>> {log})
 gatk GenomicsDBImport \
@@ -1821,7 +1821,7 @@ export TILEDB_DISABLE_FILE_LOCKING=1
 DB_DIR="results/gatk_genomics_db/L{db_interval}"
 rm -rf "$DB_DIR"
 trap 'rm -rf "$DB_DIR";' EXIT
-MERGE_CONTIGS_ARG=$(python scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
+MERGE_CONTIGS_ARG=$(python3 scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
     --input {input[4]} \\
     --threshold 50 2>> {log})
 gatk GenomicsDBImport \
@@ -2933,7 +2933,7 @@ export TILEDB_DISABLE_FILE_LOCKING=1
 # .bed) and rejects a .fai, and BED, unlike a .list of names, cannot mistake
 # a contig name containing ':' for chr:start-end. Whole contigs are also what
 # --merge-contigs-into-num-partitions requires.
-MERGE_CONTIGS_ARG=$(python scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
+MERGE_CONTIGS_ARG=$(python3 scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
     --input {input[2]} \\
     --threshold 50 2>> {log})
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gatk_genomics_db_import_work_XXXXXX")
@@ -2993,7 +2993,7 @@ mkdir -p "$(dirname "{log}")"
 : > {log}
 rm -rf "{output[0]}" "{output[1]}"
 export TILEDB_DISABLE_FILE_LOCKING=1
-MERGE_CONTIGS_ARG=$(python scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
+MERGE_CONTIGS_ARG=$(python3 scripts/interval_list_tools.py genomicsdb-merge-contigs-arg \\
     --input {input[2]} \\
     --threshold 50 2>> {log})
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/gatk_genomics_db_import_work_XXXXXX")
@@ -5103,7 +5103,7 @@ set -euo pipefail
 mkdir -p results/qc "$(dirname "{log}")"
 rm -f "{output[0]}"
 SAMPLE_METADATA="{config.sample_metadata}"
-python scripts/generate_coords.py "$SAMPLE_METADATA" "{output[0]}"
+python3 scripts/generate_coords.py "$SAMPLE_METADATA" "{output[0]}"
 """
 tags = ["qc-module"]
 

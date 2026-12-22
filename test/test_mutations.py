@@ -648,6 +648,16 @@ done''',
         "module": "test_scripts_misc.py",
         "selector": "LibraryAccessionSelectionTest.test_accepts_whitespace_and_toml_array_library_ids",
     },
+    {
+        "name": "generate_coords_bare_python_prefix",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('python3 scripts/generate_coords.py "$SAMPLE_METADATA"',
+             'python scripts/generate_coords.py "$SAMPLE_METADATA"'),
+        ],
+        "module": "test_env_pins.py",
+        "selector": "EnvPinAuditTest.test_shell_rules_invoke_python3_not_bare_python",
+    },
 ]
 
 
