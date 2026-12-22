@@ -43,6 +43,7 @@
 [workflow]
 name = "snparcher"
 version = "2.3.1"
+min_version = "0.38.0"  # tested with oxo-flow 0.38.0 (CI-pinned)
 description = "Variant calling for non-model organisms — fastp, BWA-MEM, GATK HaplotypeCaller. oxo-flow port of harvardinformatics/snparcher v2.3.1."
 author = "oxo-flow-community"
 # Optional per-sample metadata table (TSV/CSV/JSON keyed by sample id, see
@@ -3930,8 +3931,8 @@ conda = "envs/samtools.yaml"
 name = "parse_bam_stats"
 description = "Parse samtools coverage/flagstat output into a per-sample JSON"
 # gvcf cohorts have no BAM stage, so the coverage/flagstat producers never
-# run for them — the consumer must skip too (live-caught on bioinfo-wsx
-# 2026-08-27: FileNotFoundError for the gvcf sample's coverage.txt).
+# run for them — the consumer must skip too (otherwise it would fail looking
+# for the gvcf sample's coverage.txt).
 when = "wildcard.input_type != 'gvcf'"
 input = [
     "results/qc_metrics/bam/{sample}_coverage.txt",

@@ -304,6 +304,9 @@ python3 -B test/test_plans.py
 echo "==> cluster-path mock-SLURM parity (long-contig twins, intervals)"
 python3 -B test/test_cluster_parity.py
 
+echo "==> documentation accuracy guards (README commands, QC minimum, docs split, metadata)"
+python3 -B test/test_docs_accuracy.py
+
 echo "==> mutation sensitivity checks (54 revert cases)"
 python3 -B test/test_mutations.py
 
