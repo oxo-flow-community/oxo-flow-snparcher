@@ -81,5 +81,3 @@ branch:
   hosts, but the native-bearing entrypoints must run on a glibc >= 2.34 host
   or against a source build for the host glibc. The offline test suite covers
   the fail-fast GLIBC >= 2.34 guard (see [docs/testing.md](testing.md)).
-
-

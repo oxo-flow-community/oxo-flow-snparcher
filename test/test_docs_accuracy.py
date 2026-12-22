@@ -174,8 +174,11 @@ class QcMinimumDocTest(unittest.TestCase):
 
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         verification = (ROOT / "docs/verification.md").read_text(encoding="utf-8")
-        self.assertIn(f"QC\n  needs >= {floor} samples remaining after the depth and missingness filters", readme)
-        self.assertIn(f"`qc_plink` needs >= {floor} samples remaining after the depth and missingness filters", readme)
+        # Whitespace-normalized matching: the claims must be present verbatim
+        # in wording, but Markdown line wraps are not part of the contract.
+        flat_readme = " ".join(readme.split())
+        self.assertIn(f"QC needs >= {floor} samples remaining after the depth and missingness filters", flat_readme)
+        self.assertIn(f"`qc_plink` needs >= {floor} samples remaining after the depth and missingness filters", flat_readme)
         self.assertIn(f"`qc_plink` exits 1 with \"QC needs at least {floor} samples", verification)
         self.assertIn(f"**≥ {floor} samples remaining after the depth", verification)
 
@@ -232,11 +235,14 @@ class DocsSplitTest(unittest.TestCase):
             "GLIBC >= 2.34",
             "objdump -p",
             "GLIBC_2.34",
-            "Rocky Linux 8, glibc\n2.28, 2026-12-18",
+            "Rocky Linux 8, glibc 2.28, 2026-12-18",
         ):
-            self.assertIn(needle, text)
+            self.assertIn(needle, " ".join(text.split()))
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("DeepVariant\nenvironment smoke-test boundary are in\n[docs/verification.md](docs/verification.md)", readme)
+        self.assertIn(
+            "DeepVariant environment smoke-test boundary are in [docs/verification.md](docs/verification.md)",
+            " ".join(readme.split()),
+        )
         for path in [ROOT / "README.md", *sorted((ROOT / "docs").glob("*.md"))]:
             body = path.read_text(encoding="utf-8")
             for internal in ("bioinfo-wsx", "csu-bioinfo"):
@@ -267,6 +273,8 @@ class DocsSplitTest(unittest.TestCase):
             "altair 5.5.0",
             "jsonschema 4.17.3",
             "PyYAML 6.0.2",
+            "ipython 8.22.2",
+            "crcmod 1.7",
             "setuptools==70.3.0",
             "wheel==0.44.0",
         ):

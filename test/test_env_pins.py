@@ -207,6 +207,30 @@ class EnvPinAuditTest(unittest.TestCase):
                 problems.append(f"{rule['name']}: env {env!r} has no direct python pin")
         self.assertEqual(problems, [], "\n".join(problems))
 
+    def test_shell_rules_invoke_python3_not_bare_python(self):
+        """Every shell interpreter invocation must use the version-suffixed
+        `python3`: minimal/stripped PATHs (login-node cron, env -i) commonly
+        expose python3 but not the bare `python` name, and a 127 there fails
+        the rule after the env solved fine. All rule conda envs pin conda
+        `python=3.x`, whose bin always provides both names, so python3 is
+        safe everywhere."""
+        workflow = tomllib.loads(MAIN.read_text())
+        offenders = []
+        for rule in workflow["rules"]:
+            shell = rule.get("shell", "")
+            if not shell:
+                continue
+            for line in shell.splitlines():
+                stripped = line.strip()
+                if stripped.startswith("#"):
+                    continue
+                if re.search(r"(^|[;&|(]\s*|\$\()\s*python\s", stripped):
+                    offenders.append(f"{rule['name']}: {stripped[:70]}")
+        self.assertEqual(
+            offenders, [],
+            "bare `python` invocations in rule shells (use python3):\n" + "\n".join(offenders),
+        )
+
     def test_long_contig_gates_are_plan_time_static(self):
         """Cluster execution evaluates when gates once before jobs run, so
         long/short twins must be selected purely from static config — never
