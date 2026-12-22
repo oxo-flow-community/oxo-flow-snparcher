@@ -47,14 +47,39 @@ user instructions.
   complete yet (consumer_long)"; a control producer whose only consumer
   completed was deleted in the same run. The workflow lives in `test/run.sh`
   under "temp sweep gate".
-- The qc module's plink steps need **≥ 2 samples** (a 1-sample cohort
-  prunes to an empty VCF and `qc_plink` fails with "No samples in .vcf
-  file" — upstream behaves the same on a single-sample cohort).
+- The qc module's plink steps need **≥ 3 samples remaining after the depth
+  and missingness filters** (`qc_min_depth`, `qc_max_sample_missingness`):
+  `qc_plink` exits 1 with "QC needs at least 3 samples, but N remain after
+  the depth and missingness filters" when fewer than 3 remain (the 2-sample
+  run above); a 1-sample cohort likewise fails (it prunes to an empty VCF).
 - The qc dashboard's NJ phylogeny panel needs **≥ 3 samples**: with 2
   samples the live (a Linux workstation) run dies at `ape::nj()` ("cannot build
   an NJ tree with less than 3 observations") — upstream behaves the same
   on a 2-sample cohort; the fixture ships a third haplotype (`sample3`,
   every second planted SNP is ALT) as the minimum the upstream
   dashboard's phylogeny needs (an earlier fixture update).
+
+## DeepVariant environment smoke-test boundary
+
+An environment smoke test on an offline Linux host (Rocky Linux 8, glibc
+2.28, 2026-12-18; built from the pinned GCS artifacts via the build-time
+`OXO_DV_ARTIFACT_CACHE`) established the boundary for the opt-in DeepVariant
+branch:
+
+- Python 3.10.14 / TensorFlow 2.16.1 / Keras 3.5.0 / JAX 0.4.30 imports load.
+- All three installed small models (`wgs`, `pacbio`, `ont`) deserialize
+  directly with `keras.models.load_model` (`KERAS_BACKEND=jax`), reporting
+  shapes `(None, 70, 3)` for WGS and `(None, 106, 3)` for PacBio/ONT.
+- `run_deepvariant --help` and the pure-Python `runtime_by_region_vis --help`
+  render usage (absl exits 1 after `--help` usage).
+- The four native-bearing entrypoints (`make_examples`, `call_variants`,
+  `postprocess_variants`, `vcf_stats_report`) exit with the documented
+  GLIBC >= 2.34 message; `objdump -p` on the release zipapp's `_message.so`
+  shows versioned requirements up to `GLIBC_2.34` (including
+  `GLIBC_2.32`/`GLIBC_2.33`), which the glibc 2.28 host cannot provide.
+- The env therefore builds and loads its pure-Python entrypoints on older
+  hosts, but the native-bearing entrypoints must run on a glibc >= 2.34 host
+  or against a source build for the host glibc. The offline test suite covers
+  the fail-fast GLIBC >= 2.34 guard (see [docs/testing.md](testing.md)).
 
 

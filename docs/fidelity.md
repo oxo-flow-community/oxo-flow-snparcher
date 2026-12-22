@@ -151,12 +151,19 @@ sra-tools 3.2.1, mosdepth 0.3.3, vcftools 0.1.16, sambamba 1.0.1, bedtools
 3.4.2, coreutils 9.12, and the QC dashboard's R 4.5.3 stack (r-tidyverse
 2.0.0, r-plotly 4.12.1, r-flexdashboard 0.6.3, r-rmarkdown 2.32, r-ape
 5.8_1, r-reshape2 1.4.5, bioconductor-ggtree 4.0.5, r-ggmap 4.0.2, r-ggplot2
-4.0.5). The DeepVariant env pins its complete Python stack (TF 2.16.1,
-tf-keras 2.16.0, Keras 3.5.0, JAX 0.4.30, etils, intervaltree,
-ml_collections, psutil, etc.), its wheel build backend (`setuptools==70.3.0`,
-`wheel==0.44.0`) and its GCS artifact manifest (`artifacts.json`: generation
-+ md5 per object); its helper-bundle SHA-256 is embedded in the spec so
-`_tools` edits change the env hash. `test/test_env_pins.py` audits the
+4.0.5). The DeepVariant env pins its complete Python stack in
+`envs/deepvariant.yaml`: TF 2.16.1, tf-keras 2.16.0, Keras 3.5.0, JAX/jaxlib
+0.4.30, ml-dtypes 0.3.2, numpy 1.26.4, scipy 1.14.0, protobuf 4.21.9,
+absl-py 2.1.0, etils 1.7.0, intervaltree 3.1.0, ml_collections 0.1.1,
+psutil 5.9.8, pandas 1.3.4, scikit-learn 1.0.2, pysam 0.20.0, Pillow 9.5.0,
+altair 5.5.0, jsonschema 4.17.3, PyYAML 6.0.2 and the remaining pinned
+runtime/transitive requirements; conda supplies Python 3.10.14,
+samtools/bcftools 1.15.1, parallel 20260922 and unzip 6.0 (the spec's pip
+block is the full closed list). It also pins its wheel build backend
+(`setuptools==70.3.0`, `wheel==0.44.0`) and its GCS artifact manifest
+(`artifacts.json`: generation + md5 per object); its helper-bundle SHA-256 is
+embedded in the spec so `_tools` edits change the env hash.
+`test/test_env_pins.py` audits the
 exact pins, env references and absence of container directives; setting
 `RUN_ENV_SOLVE=1` runs the linux-64 dry-run solves. Upstream default-profile
 thread overrides (fastp 6, bwa_mem 16) are runtime knobs; the port keeps the

@@ -45,7 +45,8 @@ produce them — see [Branch toggles](#branch-toggles) and
   `results/postprocess/` (requires callable sites + joint genotyping).
 - `modules_qc_enabled=true` — PLINK PCA/relatedness, ADMIXTURE and the
   interactive dashboard under `results/qc/` (requires joint genotyping; QC
-  needs >= 2 samples and the NJ-tree dashboard panel needs >= 3 samples).
+  needs >= 3 samples remaining after the depth and missingness filters, and
+  the NJ-tree dashboard panel also needs >= 3 samples).
 - `intervals_enabled=true` and/or `variant_tool="bcftools"`/`"deepvariant"` —
   runtime-fan-out interval scatter / per-region calling (requires an engine
   with `output_pattern`, i.e. >= 0.17).
@@ -137,8 +138,10 @@ default fixture reference are relative to the working directory.
   opt-in branch on a glibc >= 2.34 host or build DeepVariant from source
   against the host glibc. A `# helper-bundle-sha256` line in
   `envs/deepvariant.yaml` makes helper edits change the env key; an optional
-  build-time `OXO_DV_ARTIFACT_CACHE` directory can cache artifacts. Full
-  version pins are in [docs/fidelity.md](docs/fidelity.md).
+  build-time `OXO_DV_ARTIFACT_CACHE` directory can cache artifacts. Exact
+  version pins are in the `envs/*.yaml` specs (the DeepVariant spec pins its
+  complete Python stack); [docs/fidelity.md](docs/fidelity.md) summarizes the
+  main toolchain and the DeepVariant stack.
 
 ## Usage
 
@@ -179,19 +182,26 @@ oxo-flow run main.oxoflow reference_source=/path/to/genome.fa.gz
    `reference_source=/path/to/genome.fa.gz reference_name=my_organism` on the
    command line or edit `[config]` (local FASTA path, plain or gzipped).
 4. Choose branches (all off by default). For example, to reproduce upstream's
-   full default pipeline:
-   `oxo-flow run main.oxoflow mark_duplicates=true joint_genotyping_enabled=true generate_filtered_vcf=true callable_sites_enabled=true --samples first:2`
-   (preview with `dry-run` first; add `modules_postprocess_enabled=true`,
-   `modules_qc_enabled=true`, `intervals_enabled=true`, or
-   `variant_tool=deepvariant` as needed — see
-   [Branch toggles](#branch-toggles)).
+   full default pipeline (including interval scatter):
+
+   ```bash
+   oxo-flow run main.oxoflow --samples first:2 \
+     reference_source=/path/to/genome.fa.gz \
+     mark_duplicates=true joint_genotyping_enabled=true \
+     generate_filtered_vcf=true callable_sites_enabled=true \
+     intervals_enabled=true
+   ```
+
+   Preview with `dry-run` first; add `modules_postprocess_enabled=true`,
+   `modules_qc_enabled=true`, or `variant_tool=deepvariant`/`bcftools` as
+   needed — see [Branch toggles](#branch-toggles).
 5. Validate, preview a subset, then run the full cohort:
 
    ```bash
    oxo-flow validate main.oxoflow
    oxo-flow dry-run main.oxoflow
    oxo-flow run main.oxoflow --samples first:2 reference_source=/path/to/genome.fa.gz
-   oxo-flow run main.oxoflow reference_source=/path/to/genome.fa.gz -j 8
+   oxo-flow run main.oxoflow -j 8 reference_source=/path/to/genome.fa.gz
    ```
 
 Change `reference_source` only with a fresh work directory or `--rerun`
@@ -269,11 +279,11 @@ does) and does not change `input_type`. Requires `metadata_file` +
 ### Branch toggles
 
 Every upstream branch is gated by a config key. Defaults follow upstream
-except where noted: `mark_duplicates`, `joint_genotyping_enabled`,
-`generate_filtered_vcf` and `callable_sites_enabled` default **off** (upstream
-defaults them on) so the default plan is the minimal calling + QC-metrics
-path; `long_contig_mode` defaults to `"false"` and rejects `"auto"`/invalid
-values at plan time.
+except where noted: `mark_duplicates`, `intervals_enabled`,
+`joint_genotyping_enabled`, `generate_filtered_vcf` and
+`callable_sites_enabled` default **off** (upstream defaults them on) so the
+default plan is the minimal calling + QC-metrics path; `long_contig_mode`
+defaults to `"false"` and rejects `"auto"`/invalid values at plan time.
 
 | Config key | Default | Activates / effect |
 |---|---|---|
@@ -371,8 +381,8 @@ depend on their gates being enabled.
 | New sample names are ignored / fixture samples run | Edit `[[sample_groups]]` `samples` in `main.oxoflow`; the default `sample1`/`sample2`/`sample3` are the shipped fixtures. `raw/` (not `test/fixtures/raw/`) is the run input directory. |
 | Changing `reference_source` silently reuses the old reference | The source path is not a declared input; use `--rerun` or a fresh work directory when switching reference (deviation 19). |
 | `long_contig_mode` errors / wrong index type on a long contig | Use `long_contig_mode=true` for any contig > 536,870,911 bp; `"auto"` and invalid TOML types fail fast at plan time (engine evaluates cluster `when` once at plan time). Short mode produces `.tbi`, long mode `.csi`; set the mode explicitly on cluster profiles. |
-| QC fails with fewer than 2 samples, or dashboard fails with fewer than 3 | `qc_plink` needs >= 2 samples (a 1-sample VCF prunes to empty); the dashboard NJ phylogeny requires >= 3 samples (the fixture ships three haplotypes). Use a larger cohort or skip the QC module. |
-| Default run lacks joint VCF / filtered VCF / callable sites / dashboard | Expected: `joint_genotyping_enabled`, `generate_filtered_vcf`, `callable_sites_enabled`, `modules_postprocess_enabled`, `modules_qc_enabled` and `mark_duplicates` default to `false` (upstream defaults most on). Flip them as needed. |
+| QC fails with fewer than 3 samples, or dashboard fails with fewer than 3 | `qc_plink` needs >= 3 samples remaining after the depth and missingness filters (`qc_min_depth`, `qc_max_sample_missingness`); otherwise it exits 1 with "QC needs at least 3 samples". The dashboard NJ phylogeny also requires >= 3 samples (the fixture ships three haplotypes). Use a larger cohort or skip the QC module. |
+| Default run lacks joint VCF / filtered VCF / callable sites / dashboard | Expected: `intervals_enabled`, `joint_genotyping_enabled`, `generate_filtered_vcf`, `callable_sites_enabled`, `modules_postprocess_enabled`, `modules_qc_enabled` and `mark_duplicates` default to `false` (upstream defaults most on). Flip them as needed. |
 | DeepVariant fails with GLIBC error | The prebuilt DeepVariant 1.10.0 native modules require GLIBC >= 2.34; run on a glibc >= 2.34 host or build DeepVariant from source. The env builds on older hosts but native entrypoints exit with an explicit message. |
 | `modules_postprocess_enabled` / QC module plans nothing or fails | Postprocess requires callable sites + joint genotyping; QC requires joint genotyping and consumes `results/vcfs/raw.vcf.gz` (not the filtered VCF). |
 | GenomicsDB archives are retained after a successful run | `temporary = true` sweep keeps archives while the when-false short/long genotyper twin never completes (deviation 18); fastp trimmed reads and `genmap_index` prune normally, and the fastp JSON is protected. |
@@ -401,10 +411,10 @@ rows, etc.), documented deviations 1–20 and version pinning are in
 
 Key deviations to know before using it:
 
-- Defaults differ from upstream: `mark_duplicates`,
+- Defaults differ from upstream: `mark_duplicates`, `intervals_enabled`,
   `joint_genotyping_enabled`, `generate_filtered_vcf` and
   `callable_sites_enabled` default to `false` here (upstream defaults them
-  `true`); flip them for upstream's full pipeline.
+  `true`); flip them all for upstream's full pipeline.
 - Postprocess/QC consume `results/vcfs/raw.vcf.gz`, not upstream's
   filtered `FINAL_VCF`.
 - `long_contig_mode` is explicit at plan time (`false`/`true`; `"auto"`
