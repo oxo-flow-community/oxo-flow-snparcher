@@ -4,7 +4,15 @@
 Each case copies the repository, reverts one fix, and runs the focused test
 that must catch the regression.  The test must fail semantically (FAILED,
 not SyntaxError/ImportError), proving the suite is sensitive to the fix.
+
+Focused runtime/plan selectors need the oxo-flow engine binary.  When the
+engine is unavailable those focused suites skip; the mutation then cannot be
+evaluated in this environment, and the case is reported as skipped (not as a
+false "was not caught" failure).  A genuine pass of an unskipped focused test
+under a mutation still fails, and with the engine available an unexpected
+skip fails loudly for investigation.
 """
+import os
 import shutil
 import subprocess
 import sys
@@ -13,6 +21,8 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+
+ENGINE_AVAILABLE = bool(shutil.which(os.environ.get("OXO") or "oxo-flow"))
 
 MUTATIONS = [
     {
@@ -686,6 +696,17 @@ class MutationSensitivityTest(unittest.TestCase):
                         cwd=str(copy), capture_output=True, text=True, timeout=180,
                     )
                     output = proc.stdout + proc.stderr
+                    if proc.returncode == 0 and "FAILED" not in output and "skipped" in output:
+                        # The focused suite reported a skip and exited 0. With no
+                        # engine binary the runtime/plan focused tests skip, so the
+                        # mutation cannot be evaluated here — report a skip, not a
+                        # false "was not caught" failure (CI runs this same check
+                        # with the pinned engine, where no skip occurs). When the
+                        # engine IS available a skip is unexpected: fail loudly.
+                        if not ENGINE_AVAILABLE:
+                            self.skipTest(
+                                "cannot evaluate %s: focused suite %s skipped "
+                                "(engine unavailable; set OXO)" % (case["name"], case["selector"]))
                     self.assertNotEqual(
                         proc.returncode, 0,
                         f"{case['name']} was not caught by {case['selector']}:\n{output}")

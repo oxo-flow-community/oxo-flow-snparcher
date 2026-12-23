@@ -3,7 +3,7 @@
   "title": "Variant calling for non-model organisms: trimming, alignment, per-sample gVCFs, joint genotyping, callable sites, postprocessing and QC dashboard",
   "origin": "port",
   "rating": "live-verified",
-  "engine": "oxo-flow",
+  "engine": "snakemake",
   "source": {
     "repo": "harvardinformatics/snparcher",
     "url": "https://github.com/harvardinformatics/snparcher",
