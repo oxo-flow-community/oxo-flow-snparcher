@@ -3,11 +3,13 @@
 
 Static checks cover command flag order, the upstream-default branch recipe,
 the QC sample minimum derived from the qc_plink shell, the docs split pointers,
-DeepVariant smoke-test notes/pins, and metadata.json scope/formatting.  The
-executed checks run the README own-data dry-run commands and a harmless
+metadata.json scope/formatting, and the metadata engine contract (ports
+declare the upstream workflow engine; oxo-flow stays in installation.engine).
+The executed checks run the README own-data dry-run commands and a harmless
 synthetic workflow against the configured engine (dry-run rejects -j, so the
 -j flag-order pair is exercised with a one-rule no-op workflow).
 """
+import copy
 import json
 import os
 import re
@@ -286,6 +288,25 @@ class DocsSplitTest(unittest.TestCase):
         self.assertIn("[docs/fidelity.md](docs/fidelity.md) summarizes the main toolchain and the DeepVariant stack", flat_readme)
 
 
+def port_engine_contract_errors(meta):
+    """metadata.json engine contract (workflow-repo-spec schema table).
+
+    A port must declare the UPSTREAM workflow engine in ``engine``
+    (``snakemake`` or ``nextflow``); ``oxo-flow`` is reserved for originals.
+    The oxo-flow runtime floor is a separate field and must stay declared in
+    ``installation.engine``.
+    """
+    errors = []
+    if meta.get("origin") == "port" and meta.get("engine") not in ("snakemake", "nextflow"):
+        errors.append(
+            "origin=port must declare the upstream workflow engine "
+            "(snakemake|nextflow) in engine, got %r; the oxo-flow runtime "
+            "floor belongs in installation.engine" % (meta.get("engine"),))
+    if "oxo-flow" not in meta.get("installation", {}).get("engine", ""):
+        errors.append("installation.engine must keep declaring the oxo-flow runtime requirement")
+    return errors
+
+
 class MetadataFormatTest(unittest.TestCase):
     def test_metadata_scope_rule_count_and_formatting(self):
         raw = (ROOT / "metadata.json").read_text(encoding="utf-8")
@@ -300,6 +321,23 @@ class MetadataFormatTest(unittest.TestCase):
         self.assertIn("qc_dashboard", meta["scope"])
         self.assertNotRegex(raw, r"(?m)^\s*,\s*$", "metadata.json has an orphan comma line")
         self.assertIn('"qc_dashboard",\n    "bcftools_final_bam"', raw)
+
+    def test_metadata_engine_contract(self):
+        meta = json.loads((ROOT / "metadata.json").read_text(encoding="utf-8"))
+        self.assertEqual(port_engine_contract_errors(meta), [])
+        # Mutation self-checks: the historical wrong value (a port claiming
+        # engine=oxo-flow) and a dropped oxo-flow runtime floor must both be
+        # flagged by the contract helper.
+        mutations = [
+            (lambda m: m.__setitem__("engine", "oxo-flow"), "engine=oxo-flow"),
+            (lambda m: m["installation"].pop("engine"), "missing installation.engine"),
+            (lambda m: m.__setitem__("engine", None), "engine=null"),
+        ]
+        for mutate, label in mutations:
+            bad = copy.deepcopy(meta)
+            mutate(bad)
+            self.assertTrue(port_engine_contract_errors(bad),
+                            "engine contract did not catch mutation: %s" % label)
 
 
 class ExecutedReadmeCommandsTest(unittest.TestCase):
