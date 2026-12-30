@@ -11,6 +11,7 @@ variables in test/stubtool.py.
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -126,6 +127,55 @@ def render_rule(name, *, config=None, sample="sample1", library="u1",
                             bam_path, gvcf_path, meta, region, db_interval, interval,
                             input_type=input_type)
     return shell, inputs, outputs, log
+
+
+def render_script(name, *, config=None, sample="sample1", library="u1",
+                  threads=1, outputs=None, inputs=None, meta=None,
+                  region="L000000", db_interval="0000", interval="0000",
+                  accession="SRR000001", bam_path="input.bam", gvcf_path="input.g.vcf.gz",
+                  input_type="fastq"):
+    """Render a `script` rule's command line exactly like the engine does."""
+    rule = rules_by_name()[name]
+    if "script" not in rule:
+        raise KeyError(f"{name} has no script field")
+    cfg = config_defaults()
+    if config:
+        cfg.update({k: _fmt_bool(v) for k, v in config.items()})
+    meta = dict(meta or {})
+    if inputs is None:
+        inputs = [
+            expand_template(p, cfg, sample, library, threads, accession,
+                            bam_path, gvcf_path, meta, region, db_interval, interval,
+                            input_type=input_type)
+            for p in rule.get("input", [])
+        ]
+    if outputs is None:
+        outputs = [
+            expand_template(p, cfg, sample, library, threads, accession,
+                            bam_path, gvcf_path, meta, region, db_interval, interval,
+                            input_type=input_type)
+            for p in rule.get("output", [])
+        ]
+    log = expand_template(rule.get("log", ""), cfg, sample, library, threads,
+                          accession, bam_path, gvcf_path, meta, region,
+                          db_interval, interval, input_type=input_type)
+    script = rule["script"]
+    script = script.replace("{input}", " ".join(inputs))
+    script = script.replace("{output}", " ".join(outputs))
+    script = re.sub(r"\{input\[(\d+)\]\}", lambda m: inputs[int(m.group(1))], script)
+    script = re.sub(r"\{output\[(\d+)\]\}", lambda m: outputs[int(m.group(1))], script)
+    script = expand_template(script, cfg, sample, library, threads, accession,
+                             bam_path, gvcf_path, meta, region, db_interval, interval,
+                             input_type=input_type)
+    return script, inputs, outputs, log
+
+
+def run_script(script, work, env, timeout=60):
+    """Execute a rendered `script` rule command (path + args, no shell)."""
+    return subprocess.run(
+        [sys.executable, *shlex.split(script)], cwd=str(work), env=env,
+        capture_output=True, text=True, timeout=timeout,
+    )
 
 
 def make_stub_env(tmp, extra=None):

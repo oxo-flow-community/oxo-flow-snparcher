@@ -668,6 +668,93 @@ done''',
         "module": "test_env_pins.py",
         "selector": "EnvPinAuditTest.test_shell_rules_invoke_python3_not_bare_python",
     },
+    {
+        "name": "interval_hc_short_csi_cleanup_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz.csi"', ''),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "IntervalHaplotypeCallerTwinsTest.test_markdup_and_external_short_long_success_flags_and_stale_cleanup",
+    },
+    {
+        "name": "interval_hc_long_idx_cleanup_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('rm -f {output}\nrm -f "{output[0]}.idx"', 'rm -f {output}'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "IntervalHaplotypeCallerTwinsTest.test_failure_injection_clears_stale_outputs_and_index",
+    },
+    {
+        "name": "interval_genotype_long_idx_cleanup_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('rm -f "{output[0]}" "{output[0]}.idx"', 'rm -f "{output[0]}"'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "IntervalJointGenotypingTest.test_interval_genotype_tar_gatk_failure_and_nonempty_checks",
+    },
+    {
+        "name": "bcftools_concat_opposite_index_cleanup_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('rm -f "results/vcfs/raw.vcf.gz.csi"', ''),
+            ('rm -f "results/vcfs/raw.vcf.gz.tbi"', ''),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "BcftoolsConcatRegionsTest.test_short_long_success_region_order_counts_and_rerun",
+    },
+    {
+        "name": "bcftools_concat_open_all_flag",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('bcftools concat -D -f "$LIST" -Ou',
+             'bcftools concat -D -a "$LIST" -Ou'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "BcftoolsConcatRegionsTest.test_short_long_success_region_order_counts_and_rerun",
+    },
+    {
+        "name": "bcftools_concat_empty_output_guard_removed",
+        "path": "main.oxoflow",
+        "replacements": [
+            ('if [ ! -s "$WORK/raw.vcf.gz" ] || [ ! -s "$WORK/raw.vcf.gz.tbi" ]; then',
+             'if false; then'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "BcftoolsConcatRegionsTest.test_pipeline_empty_output_index_and_empty_input_fail_closed",
+    },
+    {
+        "name": "mapfile_index_companion_accepted",
+        "path": "scripts/write_joint_gvcf_mapfile.py",
+        "replacements": [
+            ('    ".g.vcf.idx", ".g.vcf.gz.idx", ".g.vcf.gz.tbi", ".g.vcf.gz.csi",',
+             '    ".g.vcf.idx", ".g.vcf.gz.idx", ".g.vcf.gz.tbi",'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "IntervalJointGenotypingTest.test_create_db_mapfile_long_script_preference_fail_closed_and_stale_cleanup",
+    },
+    {
+        "name": "mapfile_empty_input_guard_removed",
+        "path": "scripts/write_joint_gvcf_mapfile.py",
+        "replacements": [
+            ('    if not order:\n        fail(output, "no gVCF inputs found (only index or empty inputs); refusing to write an empty mapfile")',
+             '    if False:\n        fail(output, "no gVCF inputs found")'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "IntervalJointGenotypingTest.test_create_db_mapfile_long_script_preference_fail_closed_and_stale_cleanup",
+    },
+    {
+        "name": "mapfile_stale_output_not_removed_on_fail",
+        "path": "scripts/write_joint_gvcf_mapfile.py",
+        "replacements": [
+            ('        if output and os.path.exists(output):\n            os.remove(output)',
+             '        if False:\n            os.remove(output)'),
+        ],
+        "module": "test_rules_sweep.py",
+        "selector": "IntervalJointGenotypingTest.test_create_db_mapfile_long_script_preference_fail_closed_and_stale_cleanup",
+    },
 ]
 
 

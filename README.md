@@ -435,7 +435,7 @@ The suite needs Python 3.11+ (`tomllib`) and an `oxo-flow` binary (`OXO`,
 default `oxo-flow`; CI installs the checksum-verified v0.38.0 asset). It runs
 validate/lint/dry-run, static/env-pin/container/bundle-hash checks, executed
 boundary-stub shell and script tests, dry-run plan gates, mock-SLURM
-cluster-parity tests and 54 mutation-sensitivity cases against the shipped
+cluster-parity tests and 64 mutation-sensitivity cases against the shipped
 fixtures. Detailed layers and honest coverage limits (not all 110 rules have
 executed shell tests; the remaining rules are covered by plan/static checks
 and the recorded end-to-end runs) are in [docs/testing.md](docs/testing.md).

@@ -210,7 +210,7 @@ class DocsSplitTest(unittest.TestCase):
             "test/test_cluster_parity.py",
             "test/test_mutations.py",
             "test/test_docs_accuracy.py",
-            "54 revert-sensitivity cases",
+            "64 revert-sensitivity cases",
             "39 index-producing",
             "not a full executed matrix over all 110 rules",
             "DeepVariant branch remains an opt-in glibc >= 2.34 boundary",
