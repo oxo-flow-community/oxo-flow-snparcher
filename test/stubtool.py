@@ -226,6 +226,12 @@ def cmd_bcftools():
             header = [l for l in data.splitlines() if l.startswith("#")]
             sys.stdout.write("\n".join(header) + "\n")
             return
+        if os.environ.get("STUB_BCFTOOLS_EMPTY_OUTPUT") and sub in ("view", "sort", "concat"):
+            if sub == "sort" and out is not None:
+                Path(out).parent.mkdir(parents=True, exist_ok=True)
+                Path(out).write_bytes(b"")
+                return
+            data = ""
         # -Ou / -O u / raw pipes go to stdout; -Oz / -O z to out
         text_to = out if out else "-"
         compress = has("-Oz", "-z") or (out is not None and out.endswith(".gz"))
@@ -422,6 +428,12 @@ def cmd_gatk():
     ARGS.pop(0)
     if sub == "HaplotypeCaller":
         out = opt("-O", "--output")
+        if os.environ.get("STUB_GATK_NO_OUTPUT"):
+            return
+        if os.environ.get("STUB_GATK_EMPTY_OUTPUT"):
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+            Path(out).write_bytes(b"")
+            return
         text = vcf_text(("sample1",), ["chr1\t10\t.\tA\tG\t50\t.\t.\tGT:DP\t0/1:10"])
         idx = None
         if out.endswith(".gz"):
@@ -447,6 +459,17 @@ def cmd_gatk():
         (ws / "workspace_marker").write_text("stub\n")
     elif sub == "GenotypeGVCFs":
         out = opt("-O", "--output")
+        variant = opt("-V", "--variant")
+        if variant and variant.startswith("gendb://"):
+            db = Path(variant[len("gendb://"):])
+            if not db.is_dir():
+                die(f"GenotypeGVCFs: missing GenomicsDB workspace {db}")
+        if os.environ.get("STUB_GATK_NO_OUTPUT"):
+            return
+        if os.environ.get("STUB_GATK_EMPTY_OUTPUT"):
+            Path(out).parent.mkdir(parents=True, exist_ok=True)
+            Path(out).write_bytes(b"")
+            return
         text = vcf_text(("sample1",), ["chr1\t10\t.\tA\tG\t50\t.\t.\tGT:DP\t0/1:10"])
         if out.endswith(".gz"):
             write_output(out, text, compress=True)

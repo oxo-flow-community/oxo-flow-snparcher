@@ -1343,6 +1343,7 @@ shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
+rm -f "{output[0]}.idx"
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
 # at 1/1, otherwise GATK's defaults 2/4.
 HC_PRUNE=1
@@ -1451,6 +1452,7 @@ shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
+rm -f "{output[0]}.idx"
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
 # at 1/1, otherwise GATK's defaults 2/4.
 HC_PRUNE=1
@@ -1559,6 +1561,7 @@ shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
 rm -f {output}
+rm -f "{output[0]}.idx"
 # Upstream HC_MIN_PRUNING/HC_MIN_DANGLING (v2.3.0): low-coverage cohorts call
 # at 1/1, otherwise GATK's defaults 2/4.
 HC_PRUNE=1
@@ -1906,7 +1909,7 @@ log = "logs/gatk_genotype_gvcfs_interval_long/{db_interval}.txt"
 shell = """
 set -euo pipefail
 mkdir -p "$(dirname "{output[0]}")" "$(dirname "{log}")"
-rm -f "{output[0]}"
+rm -f "{output[0]}" "{output[0]}.idx"
 EXTRACT_DIR=$(mktemp -d "${TMPDIR:-/tmp}/oxo-joint-gvcf.XXXXXX")
 trap 'rm -rf "$EXTRACT_DIR";' EXIT
 tar -xf {input[0]} -C "$EXTRACT_DIR"
@@ -3610,7 +3613,18 @@ rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_concat_XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 LIST="$WORK/regions.list"
-printf '%s\\n' {input} > "$LIST"
+N_IN=0
+: > "$LIST"
+for region_vcf in {input}; do
+    if [ -e "$region_vcf" ]; then
+        printf '%s\\n' "$region_vcf" >> "$LIST"
+        N_IN=$((N_IN + 1))
+    fi
+done
+if [ "$N_IN" -eq 0 ]; then
+    echo "ERROR: bcftools_concat_regions received no per-region VCFs" | tee -a {log} >&2
+    exit 1
+fi
 bcftools concat -D -f "$LIST" -Ou 2> {log} \
     | bcftools sort -T "$WORK" -Oz -o "$WORK/raw.vcf.gz" - 2>> {log}
 bcftools index -f -t "$WORK/raw.vcf.gz" 2>> {log}
@@ -3652,7 +3666,18 @@ rm -f "{output[0]}" "{output[1]}"
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/bcftools_concat_long_XXXXXX")
 trap 'rm -rf "$WORK";' EXIT
 LIST="$WORK/regions.list"
-printf '%s\\n' {input} > "$LIST"
+N_IN=0
+: > "$LIST"
+for region_vcf in {input}; do
+    if [ -e "$region_vcf" ]; then
+        printf '%s\\n' "$region_vcf" >> "$LIST"
+        N_IN=$((N_IN + 1))
+    fi
+done
+if [ "$N_IN" -eq 0 ]; then
+    echo "ERROR: bcftools_concat_regions_long received no per-region VCFs" | tee -a {log} >&2
+    exit 1
+fi
 bcftools concat -D -f "$LIST" -Ou 2> {log} \
     | bcftools sort -T "$WORK" -Oz -o "$WORK/raw.vcf.gz" - 2>> {log}
 bcftools index -f -c "$WORK/raw.vcf.gz" 2>> {log}

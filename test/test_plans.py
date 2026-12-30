@@ -1043,5 +1043,291 @@ metadata = { input_type = "gvcf", gvcf_path = "input.g.vcf.gz" }'''
         self.assertIn("combine_qc_metrics", text)
 
 
+
+class GatedIntervalCombinationPlanTest(PlanCase):
+    """Positive gate combinations and short/long or input-route exclusivity.
+
+    The `output_pattern` interval caller/genotype rules are not instantiated
+    by the engine's dry-run plan (their wildcard inputs have no concrete
+    instantiation at plan time), so their exact `when` strings are also
+    exercised in a synthetic workflow that declares every twin explicitly.
+    """
+
+    HC_TWINS = (
+        "gatk_haplotypecaller_interval",
+        "gatk_haplotypecaller_interval_long",
+        "gatk_haplotypecaller_interval_markdup",
+        "gatk_haplotypecaller_interval_markdup_long",
+        "gatk_haplotypecaller_interval_external",
+        "gatk_haplotypecaller_interval_external_long",
+    )
+    JOINT_INTERVAL_FAMILIES = (
+        ("gatk_genomics_db_import_interval",
+         "gatk_genomics_db_import_interval_long"),
+        ("gatk_genotype_gvcfs_interval",
+         "gatk_genotype_gvcfs_interval_long"),
+        ("concat_interval_vcfs", "concat_interval_vcfs_long"),
+        ("create_db_mapfile", "create_db_mapfile_long"),
+    )
+
+    @staticmethod
+    def _toml_value(value):
+        if isinstance(value, bool):
+            return "true" if value else "false"
+        if isinstance(value, str):
+            return json.dumps(value)
+        return str(value)
+
+    def _write_gate_workflow(self, filename, names, config, *,
+                             sample_metadata='input_type = "fastq"',
+                             samples=("s1",), metadata_rows=None):
+        rules = {r["name"]: r for r in
+                 tomllib.loads((ROOT / "main.oxoflow").read_text())["rules"]}
+        parts = ["[workflow]", f'name = "{Path(filename).stem}"']
+        if metadata_rows is not None:
+            parts.append('metadata_file = "samples.tsv"')
+            self.write("samples.tsv", metadata_rows)
+        parts += ["[config]"]
+        parts += [f"{key} = {self._toml_value(val)}"
+                  for key, val in config.items()]
+        parts += [
+            "[[sample_groups]]",
+            'name = "cohort"',
+            "samples = " + json.dumps(list(samples)),
+            "metadata = { " + sample_metadata + " }",
+        ]
+        for name in names:
+            rule = rules[name]
+            parts += [
+                "[[rules]]",
+                f'name = "{name}"',
+                "input = []",
+                f'output = ["out/{name}.txt"]',
+                f"when = {json.dumps(rule['when'])}",
+                f'shell = "echo {name} > out/{name}.txt"',
+                "",
+            ]
+        self.write(filename, "\n".join(parts) + "\n")
+        return filename
+
+    @staticmethod
+    def _run_names(data):
+        return {e["name"] for e in data["plan"] if e["status"] == "run"}
+
+    def _active_bases(self, data, names):
+        return {rule_base(n) for n in self._run_names(data)
+                if rule_base(n) in set(names)}
+
+    def test_interval_haplotypecaller_twin_matrix_exactly_one_active(self):
+        cases = [
+            ("base-short", False, "false", False, "fastq",
+             "gatk_haplotypecaller_interval"),
+            ("base-long", False, "false", True, "fastq",
+             "gatk_haplotypecaller_interval_long"),
+            ("row-markdup-short", False, "true", False, "fastq",
+             "gatk_haplotypecaller_interval_markdup"),
+            ("row-markdup-long", False, "true", True, "fastq",
+             "gatk_haplotypecaller_interval_markdup_long"),
+            ("config-and-row-markdup-short", True, "true", False, "fastq",
+             "gatk_haplotypecaller_interval_markdup"),
+            ("config-markdup-row-false-short", True, "false", False, "fastq",
+             "gatk_haplotypecaller_interval"),
+            ("config-markdup-row-false-long", True, "false", True, "fastq",
+             "gatk_haplotypecaller_interval_long"),
+            ("external-short", False, "false", False, "bam",
+             "gatk_haplotypecaller_interval_external"),
+            ("external-long", False, "false", True, "bam",
+             "gatk_haplotypecaller_interval_external_long"),
+        ]
+        for label, cfg_md, row_md, long_mode, input_type, expected in cases:
+            with self.subTest(case=label):
+                sample_meta = 'input_type = "bam", bam_path = "input.bam"' \
+                    if input_type == "bam" else 'input_type = "fastq"'
+                rows = "sample\tmark_duplicates\ns1\t" + row_md + "\n"
+                wf = self._write_gate_workflow(
+                    f"hc_{label.replace('-', '_')}.oxoflow", self.HC_TWINS,
+                    {
+                        "intervals_enabled": True,
+                        "variant_tool": "gatk",
+                        "mark_duplicates": cfg_md,
+                        "long_contig_mode": long_mode,
+                    },
+                    sample_metadata=sample_meta,
+                    metadata_rows=rows)
+                data = self.run_plan(workflow=wf, samples="first:1")
+                self.assertEqual(
+                    self._active_bases(data, self.HC_TWINS), {expected},
+                    f"{label}: plan={self.status_map(data)}")
+
+    def test_interval_joint_genotyping_twin_matrix_exactly_one_per_family(self):
+        names = [n for pair in self.JOINT_INTERVAL_FAMILIES for n in pair]
+        for long_mode in (False, True):
+            with self.subTest(long_mode=long_mode):
+                rows = "sample\tmark_duplicates\ns1\tfalse\n"
+                wf = self._write_gate_workflow(
+                    f"joint_iv_{'long' if long_mode else 'short'}.oxoflow",
+                    names,
+                    {
+                        "intervals_enabled": True,
+                        "joint_genotyping_enabled": True,
+                        "variant_tool": "gatk",
+                        "mark_duplicates": False,
+                        "long_contig_mode": long_mode,
+                    },
+                    metadata_rows=rows)
+                data = self.run_plan(workflow=wf, samples="first:1")
+                runs = self._run_names(data)
+                for short, long in self.JOINT_INTERVAL_FAMILIES:
+                    expected = long if long_mode else short
+                    self.assertIn(expected, runs, f"missing {expected}: {runs}")
+                    self.assertNotIn(short if long_mode else long, runs,
+                                     f"opposite twin active: {runs}")
+
+    def test_markdup_with_intervals_short_and_long(self):
+        short = self.run_plan(
+            ["mark_duplicates=true", "intervals_enabled=true"],
+            samples="first:1")
+        for rule in ("markdup_library", "merge_dedup_libraries",
+                     "index_bam_csi_markdup", "picard_intervals",
+                     "filter_picard_intervals", "create_gvcf_intervals",
+                     "concat_interval_gvcfs"):
+            self.assert_run(short, rule)
+        for rule in ("merge_library_level_bams", "index_bam_csi",
+                     "gatk_haplotypecaller",
+                     "gatk_haplotypecaller_markdup",
+                     "concat_interval_gvcfs_long",
+                     "gatk_haplotypecaller_interval",
+                     "gatk_haplotypecaller_interval_long",
+                     "gatk_haplotypecaller_interval_markdup",
+                     "gatk_haplotypecaller_interval_markdup_long"):
+            self.assert_not_run(short, rule)
+
+        long = self.run_plan(
+            ["mark_duplicates=true", "intervals_enabled=true",
+             "long_contig_mode=true"], samples="first:1")
+        for rule in ("markdup_library", "merge_dedup_libraries",
+                     "index_bam_csi_markdup", "picard_intervals",
+                     "filter_picard_intervals", "create_gvcf_intervals",
+                     "concat_interval_gvcfs_long"):
+            self.assert_run(long, rule)
+        for rule in ("concat_interval_gvcfs", "merge_library_level_bams",
+                     "gatk_haplotypecaller",
+                     "gatk_haplotypecaller_markdup",
+                     "gatk_haplotypecaller_interval",
+                     "gatk_haplotypecaller_interval_long",
+                     "gatk_haplotypecaller_interval_markdup",
+                     "gatk_haplotypecaller_interval_markdup_long"):
+            self.assert_not_run(long, rule)
+
+    def test_external_bam_with_intervals_short_and_long(self):
+        bam = """[[sample_groups]]
+name = "ext"
+samples = ["b1"]
+metadata = { input_type = "bam", bam_path = "input.bam" }"""
+        wf = self.custom_workflow("bam-intervals.oxoflow", SAMPLE_BLOCK, bam)
+        short = self.run_plan(["intervals_enabled=true"], workflow=wf,
+                              samples="first:1")
+        for rule in ("stage_external_bam", "index_bam_csi_external",
+                     "picard_intervals", "filter_picard_intervals",
+                     "create_gvcf_intervals", "concat_interval_gvcfs"):
+            self.assert_run(short, rule)
+        for rule in ("markdup_library", "gatk_haplotypecaller_external",
+                     "gatk_haplotypecaller_external_long",
+                     "concat_interval_gvcfs_long",
+                     "gatk_haplotypecaller_interval",
+                     "gatk_haplotypecaller_interval_long",
+                     "gatk_haplotypecaller_interval_external",
+                     "gatk_haplotypecaller_interval_external_long"):
+            self.assert_not_run(short, rule)
+
+        long = self.run_plan(["intervals_enabled=true",
+                              "long_contig_mode=true"], workflow=wf,
+                             samples="first:1")
+        for rule in ("stage_external_bam", "index_bam_csi_external",
+                     "picard_intervals", "filter_picard_intervals",
+                     "create_gvcf_intervals", "concat_interval_gvcfs_long",
+                     "archive_gatk_gvcf_external"):
+            self.assert_run(long, rule)
+        for rule in ("concat_interval_gvcfs",
+                     "gatk_haplotypecaller_external",
+                     "gatk_haplotypecaller_external_long",
+                     "gatk_haplotypecaller_interval",
+                     "gatk_haplotypecaller_interval_long",
+                     "gatk_haplotypecaller_interval_external",
+                     "gatk_haplotypecaller_interval_external_long"):
+            self.assert_not_run(long, rule)
+
+    def test_intervals_with_joint_genotyping_short_and_long(self):
+        short = self.run_plan(
+            ["intervals_enabled=true", "joint_genotyping_enabled=true"],
+            samples="first:1")
+        for rule in ("create_db_intervals", "create_gvcf_intervals",
+                     "concat_interval_gvcfs", "concat_interval_vcfs",
+                     "create_db_mapfile"):
+            self.assert_run(short, rule)
+        for rule in ("concat_interval_vcfs_long", "create_db_mapfile_long",
+                     "compress_interval_raw_vcf",
+                     "joint_genomics_db_import",
+                     "joint_genomics_db_import_long",
+                     "joint_genotype_gvcfs",
+                     "joint_genotype_gvcfs_long",
+                     "gatk_genomics_db_import_interval",
+                     "gatk_genomics_db_import_interval_long",
+                     "gatk_genotype_gvcfs_interval",
+                     "gatk_genotype_gvcfs_interval_long"):
+            self.assert_not_run(short, rule)
+
+        long = self.run_plan(
+            ["intervals_enabled=true", "joint_genotyping_enabled=true",
+             "long_contig_mode=true"], samples="first:1")
+        for rule in ("create_db_intervals", "create_gvcf_intervals",
+                     "concat_interval_gvcfs_long", "concat_interval_vcfs_long",
+                     "create_db_mapfile_long", "compress_interval_raw_vcf"):
+            self.assert_run(long, rule)
+        for rule in ("concat_interval_gvcfs", "concat_interval_vcfs",
+                     "create_db_mapfile", "compress_joint_raw_vcf",
+                     "joint_genomics_db_import",
+                     "joint_genomics_db_import_long",
+                     "joint_genotype_gvcfs",
+                     "joint_genotype_gvcfs_long",
+                     "gatk_genomics_db_import_interval",
+                     "gatk_genomics_db_import_interval_long",
+                     "gatk_genotype_gvcfs_interval",
+                     "gatk_genotype_gvcfs_interval_long"):
+            self.assert_not_run(long, rule)
+
+    def test_long_joint_genotyping_without_intervals(self):
+        data = self.run_plan(
+            ["joint_genotyping_enabled=true", "long_contig_mode=true"],
+            samples="first:1")
+        for rule in ("gatk_haplotypecaller_long", "archive_gatk_gvcf",
+                     "create_db_mapfile_long", "joint_genomics_db_import_long",
+                     "joint_genotype_gvcfs_long", "compress_joint_raw_vcf"):
+            self.assert_run(data, rule)
+        for rule in ("gatk_haplotypecaller", "create_db_mapfile",
+                     "joint_genomics_db_import", "joint_genotype_gvcfs",
+                     "compress_interval_raw_vcf", "create_db_intervals",
+                     "gatk_genotype_gvcfs_interval",
+                     "gatk_genotype_gvcfs_interval_long"):
+            self.assert_not_run(data, rule)
+
+    def test_bcftools_concat_region_short_and_long_twins(self):
+        short = self.run_plan(["variant_tool=bcftools"], samples="first:1")
+        for rule in ("bcftools_regions", "bcftools_concat_regions",
+                     "bcftools_final_bam"):
+            self.assert_run(short, rule)
+        for rule in ("bcftools_concat_regions_long", "gatk_haplotypecaller"):
+            self.assert_not_run(short, rule)
+
+        long = self.run_plan(
+            ["variant_tool=bcftools", "long_contig_mode=true"],
+            samples="first:1")
+        for rule in ("bcftools_regions", "bcftools_concat_regions_long",
+                     "bcftools_final_bam"):
+            self.assert_run(long, rule)
+        for rule in ("bcftools_concat_regions", "gatk_haplotypecaller_long"):
+            self.assert_not_run(long, rule)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

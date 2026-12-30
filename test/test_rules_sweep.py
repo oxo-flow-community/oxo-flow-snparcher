@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Executed boundary-stub tests for the workflow-wide fail-open sweep fixes."""
 import gzip
+import io
 import json
 import subprocess
 import sys
+import tarfile
 import unittest
 from pathlib import Path
 
@@ -1173,6 +1175,493 @@ class LongPathRulesTest(RuleCase):
                 self.assertNotEqual(proc.returncode, 0)
                 for rel in outs:
                     self.assertFalse((self.work / rel).exists(), rel)
+
+
+class FreshRuleCase(RuleCase):
+    def fresh(self):
+        if hasattr(self, "tmp_obj"):
+            self.tmp_obj.cleanup()
+        RuleCase.setUp(self)
+
+
+class IntervalHaplotypeCallerTwinsTest(FreshRuleCase):
+    REF = [
+        "results/reference/my_organism.fa.gz",
+        "results/reference/my_organism.fa.gz.fai",
+        "results/reference/my_organism.dict",
+    ]
+    INTERVAL = "results/intervals/gvcf/sample1/0000-scattered.interval_list"
+
+    def _seed(self):
+        return {
+            "results/bams/merged/sample1.bam": "MERGED\n",
+            "results/bams/merged/sample1.bam.csi": "MERGED-CSI\n",
+            "results/bams/markdup/sample1.bam": "MARKDUP\n",
+            "results/bams/markdup/sample1.bam.csi": "MARKDUP-CSI\n",
+            "results/bams/input/sample1.bam": "INPUT\n",
+            "results/bams/input/sample1.bam.csi": "INPUT-CSI\n",
+            self.REF[0]: "dummy",
+            self.REF[1]: "chr1\t1000\t6\t60\t61\n",
+            self.REF[2]: "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n",
+            self.INTERVAL: "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\nchr1\t1\t1000\t+\tinterval_0\n",
+        }
+
+    def _seed_stale(self, long_mode):
+        if long_mode:
+            for rel in ("results/interval_gvcfs/sample1/0000.g.vcf",
+                        "results/interval_gvcfs/sample1/0000.g.vcf.idx"):
+                self.write(rel, "STALE")
+        else:
+            for rel in ("results/interval_gvcfs/sample1/0000.g.vcf.gz",
+                        "results/interval_gvcfs/sample1/0000.g.vcf.gz.tbi",
+                        "results/interval_gvcfs/sample1/0000.g.vcf.gz.csi"):
+                self.write(rel, "STALE")
+
+    CASES = [
+        ("gatk_haplotypecaller_interval_markdup", "results/bams/markdup",
+         True, False, "high", "2", "4", "2"),
+        ("gatk_haplotypecaller_interval_markdup_long", "results/bams/markdup",
+         True, True, "low", "1", "1", "1"),
+        ("gatk_haplotypecaller_interval_external", "results/bams/input",
+         False, False, "low", "1", "1", "1"),
+        ("gatk_haplotypecaller_interval_external_long", "results/bams/input",
+         False, True, "high", "2", "4", "2"),
+    ]
+
+    def test_markdup_and_external_short_long_success_flags_and_stale_cleanup(self):
+        for rule, bamdir, markdup, long_mode, cov, prune, dangling, ploidy in self.CASES:
+            with self.subTest(rule=rule):
+                self.fresh()
+                files = self._seed()
+                self._seed_stale(long_mode)
+                config = {
+                    "expected_coverage": cov,
+                    "ploidy": ploidy,
+                    "mark_duplicates": markdup,
+                }
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, config=config)
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    p = self.work / rel
+                    self.assertTrue(p.is_file() and p.stat().st_size > 0, rel)
+                if long_mode:
+                    self.assertEqual(outs, ["results/interval_gvcfs/sample1/0000.g.vcf"])
+                    text = (self.work / outs[0]).read_text()
+                    idx = self.work / (outs[0] + ".idx")
+                    self.assertTrue(idx.is_file() and idx.stat().st_size > 0)
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.gz").exists())
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.gz.tbi").exists())
+                else:
+                    self.assertEqual(outs, [
+                        "results/interval_gvcfs/sample1/0000.g.vcf.gz",
+                        "results/interval_gvcfs/sample1/0000.g.vcf.gz.tbi",
+                    ])
+                    with gzip.open(self.work / outs[0], "rt") as handle:
+                        text = handle.read()
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.gz.csi").exists())
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf").exists())
+                self.assertIn("##fileformat=VCF", text)
+                self.assertIn("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsample1", text)
+                self.assertIn("chr1\t10\t.\tA\tG\t50\t.\t.", text)
+                calls = H.stub_invocations(self.tmp, "gatk")
+                self.assertEqual(len(calls), 1)
+                argv = calls[0]["argv"]
+                self.assertEqual(argv[0], "HaplotypeCaller")
+                self.assertEqual(argv[argv.index("--java-options") + 1], "-Xmx7000m")
+                self.assertEqual(argv[argv.index("-R") + 1], self.REF[0])
+                self.assertEqual(argv[argv.index("-I") + 1], f"{bamdir}/sample1.bam")
+                self.assertEqual(argv[argv.index("--read-index") + 1], f"{bamdir}/sample1.bam.csi")
+                self.assertEqual(argv[argv.index("-L") + 1], self.INTERVAL)
+                self.assertEqual(argv[argv.index("-O") + 1], outs[0])
+                self.assertEqual(argv[argv.index("-ploidy") + 1], ploidy)
+                self.assertEqual(argv[argv.index("--native-pair-hmm-threads") + 1], "1")
+                self.assertEqual(argv[argv.index("--emit-ref-confidence") + 1], "GVCF")
+                self.assertEqual(argv[argv.index("--min-pruning") + 1], prune)
+                self.assertEqual(argv[argv.index("--min-dangling-branch-length") + 1], dangling)
+
+    def test_failure_injection_clears_stale_outputs_and_index(self):
+        for rule, _bamdir, markdup, long_mode, _cov, _p, _d, _ploidy in self.CASES:
+            with self.subTest(rule=rule):
+                self.fresh()
+                files = self._seed()
+                self._seed_stale(long_mode)
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files,
+                    config={"mark_duplicates": markdup, "expected_coverage": "low"},
+                    extra_env={"STUB_FAIL": "gatk"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+                if long_mode:
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.idx").exists())
+                else:
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.gz.csi").exists())
+
+    def test_empty_gatk_output_fails_closed(self):
+        for rule, _bamdir, markdup, long_mode, _cov, _p, _d, _ploidy in self.CASES:
+            with self.subTest(rule=rule):
+                self.fresh()
+                files = self._seed()
+                self._seed_stale(long_mode)
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files,
+                    config={"mark_duplicates": markdup, "expected_coverage": "low"},
+                    extra_env={"STUB_GATK_EMPTY_OUTPUT": "1"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                for rel in outs:
+                    p = self.work / rel
+                    self.assertFalse(p.is_file() and p.stat().st_size > 0, rel)
+                if long_mode:
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.idx").exists())
+                else:
+                    self.assertFalse((self.work / "results/interval_gvcfs/sample1/0000.g.vcf.gz.csi").exists())
+
+
+class IntervalJointGenotypingTest(FreshRuleCase):
+    REF = IntervalHaplotypeCallerTwinsTest.REF
+
+    def _tar_bytes(self, members):
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w") as tf:
+            for name, data in members:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                info.mtime = 0
+                info.mode = 0o644
+                tf.addfile(info, io.BytesIO(data))
+        return buf.getvalue()
+
+    def _seed_ref(self):
+        return {
+            self.REF[0]: "dummy",
+            self.REF[1]: "chr1\t1000\t6\t60\t61\n",
+            self.REF[2]: "@HD\tVN:1.6\n@SQ\tSN:chr1\tLN:1000\n",
+        }
+
+    def _seed_stale_genotype(self, long_mode):
+        if long_mode:
+            for rel in ("results/vcfs/intervals/L0000.vcf",
+                        "results/vcfs/intervals/L0000.vcf.idx"):
+                self.write(rel, "STALE")
+        else:
+            for rel in ("results/vcfs/intervals/L0000.vcf.gz",
+                        "results/vcfs/intervals/L0000.vcf.gz.tbi",
+                        "results/vcfs/intervals/L0000.vcf.gz.csi"):
+                self.write(rel, "STALE")
+
+    def test_interval_genotype_short_long_success_extracted_gendb_and_flags(self):
+        for rule, long_mode in (
+            ("gatk_genotype_gvcfs_interval", False),
+            ("gatk_genotype_gvcfs_interval_long", True),
+        ):
+            with self.subTest(rule=rule):
+                self.fresh()
+                tar = self._tar_bytes([
+                    ("results/gatk_genomics_db/L0000/workspace_marker", b"stub\n"),
+                ])
+                files = {
+                    **self._seed_ref(),
+                    "results/gatk_genomics_db/L0000.tar": tar,
+                }
+                self._seed_stale_genotype(long_mode)
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, config={"gatk_het_prior": "0.002"})
+                self.assertEqual(proc.returncode, 0, proc.stderr)
+                for rel in outs:
+                    p = self.work / rel
+                    self.assertTrue(p.is_file() and p.stat().st_size > 0, rel)
+                if long_mode:
+                    self.assertEqual(outs, ["results/vcfs/intervals/L0000.vcf"])
+                    text = (self.work / outs[0]).read_text()
+                    idx = self.work / "results/vcfs/intervals/L0000.vcf.idx"
+                    self.assertTrue(idx.is_file() and idx.stat().st_size > 0)
+                    self.assertFalse((self.work / "results/vcfs/intervals/L0000.vcf.gz").exists())
+                    self.assertFalse((self.work / "results/vcfs/intervals/L0000.vcf.gz.tbi").exists())
+                else:
+                    self.assertEqual(outs, [
+                        "results/vcfs/intervals/L0000.vcf.gz",
+                        "results/vcfs/intervals/L0000.vcf.gz.tbi",
+                    ])
+                    with gzip.open(self.work / outs[0], "rt") as handle:
+                        text = handle.read()
+                    self.assertFalse((self.work / "results/vcfs/intervals/L0000.vcf.gz.csi").exists())
+                    self.assertFalse((self.work / "results/vcfs/intervals/L0000.vcf").exists())
+                self.assertIn("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsample1", text)
+                self.assertIn("chr1\t10\t.\tA\tG\t50\t.\t.", text)
+                calls = H.stub_invocations(self.tmp, "gatk")
+                self.assertEqual(len(calls), 1)
+                argv = calls[0]["argv"]
+                self.assertEqual(argv[0], "GenotypeGVCFs")
+                self.assertEqual(argv[argv.index("--java-options") + 1], "-Xmx7000m")
+                self.assertEqual(argv[argv.index("-R") + 1], self.REF[0])
+                self.assertEqual(argv[argv.index("--heterozygosity") + 1], "0.002")
+                self.assertEqual(argv[argv.index("--genomicsdb-shared-posixfs-optimizations") + 1], "true")
+                self.assertEqual(argv[argv.index("-O") + 1], outs[0])
+                gendb = argv[argv.index("-V") + 1]
+                self.assertTrue(gendb.startswith("gendb://"), gendb)
+                self.assertTrue(gendb.endswith("/results/gatk_genomics_db/L0000"), gendb)
+                scratch = Path(gendb[len("gendb://"):])
+                self.assertTrue(str(scratch).startswith(str(self.tmp / "tmp" / "oxo-joint-gvcf.")), gendb)
+                self.assertFalse(scratch.exists())
+                self.assertEqual(list((self.tmp / "tmp").glob("oxo-joint-gvcf.*")), [])
+
+    def test_interval_genotype_tar_gatk_failure_and_nonempty_checks(self):
+        for rule, long_mode in (
+            ("gatk_genotype_gvcfs_interval", False),
+            ("gatk_genotype_gvcfs_interval_long", True),
+        ):
+            good_tar = self._tar_bytes([
+                ("results/gatk_genomics_db/L0000/workspace_marker", b"stub\n"),
+            ])
+            cases = [
+                ("gatk_sub", good_tar, {"STUB_FAIL": "gatk:GenotypeGVCFs"}),
+                ("gatk_all", good_tar, {"STUB_FAIL": "gatk"}),
+                ("bad_tar", b"not a tar archive", {}),
+                ("empty_output", good_tar, {"STUB_GATK_EMPTY_OUTPUT": "1"}),
+                ("no_output", good_tar, {"STUB_GATK_NO_OUTPUT": "1"}),
+            ]
+            for label, tar, env in cases:
+                with self.subTest(rule=rule, case=label):
+                    self.fresh()
+                    files = {
+                        **self._seed_ref(),
+                        "results/gatk_genomics_db/L0000.tar": tar,
+                    }
+                    self._seed_stale_genotype(long_mode)
+                    proc, outs, log, _shell, _env = self.run_rule(
+                        rule, files=files, config={"gatk_het_prior": "0.002"},
+                        extra_env=env,
+                    )
+                    self.assertNotEqual(proc.returncode, 0)
+                    for rel in outs:
+                        p = self.work / rel
+                        self.assertFalse(p.is_file() and p.stat().st_size > 0, rel)
+                    if long_mode:
+                        self.assertFalse((self.work / "results/vcfs/intervals/L0000.vcf.idx").exists())
+                    else:
+                        self.assertFalse((self.work / "results/vcfs/intervals/L0000.vcf.gz.csi").exists())
+                    self.assertEqual(list((self.tmp / "tmp").glob("oxo-joint-gvcf.*")), [])
+                    if label == "bad_tar":
+                        self.assertEqual(H.stub_invocations(self.tmp, "gatk"), [])
+
+    def test_create_db_mapfile_long_script_preference_fail_closed_and_stale_cleanup(self):
+        rule = H.rules_by_name()["create_db_mapfile_long"]
+        patterns = [item["pattern"] for item in rule["expand_inputs"]]
+        cfg = H.config_defaults()
+        inputs = [
+            H.expand_template(p, cfg, sample=sample)
+            for sample in ("sample1", "sample2")
+            for p in patterns
+        ]
+        self.assertEqual(len(inputs), 6)
+        self.write("results/genomics_db/mapfile.txt", "STALE")
+        script, rendered_inputs, outs, _log = H.render_script(
+            "create_db_mapfile_long", inputs=inputs)
+        self.assertEqual(rendered_inputs, inputs)
+        self.assertEqual(outs, ["results/genomics_db/mapfile.txt"])
+        self.assertEqual(script.split()[0], "scripts/write_joint_gvcf_mapfile.py")
+        self.assertIn("results/gvcfs/work/sample1.g.vcf", script)
+        self.assertIn("results/gvcfs/sample2.g.vcf.gz.csi", script)
+        proc = H.run_script(script, self.work, self.env)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        lines = (self.work / outs[0]).read_text().splitlines()
+        self.assertEqual(lines, [
+            "sample1\tresults/gvcfs/work/sample1.g.vcf",
+            "sample2\tresults/gvcfs/work/sample2.g.vcf",
+        ])
+        for label, bad_inputs in (
+            ("index_only", [
+                "results/gvcfs/work/sample1.g.vcf.idx",
+                "results/gvcfs/sample1.g.vcf.gz.csi",
+            ]),
+            ("unknown_suffix", ["results/gvcfs/sample1.g.vcf.bogus"]),
+        ):
+            with self.subTest(case=label):
+                self.write("results/genomics_db/mapfile.txt", "STALE")
+                bad_script, _i, _o, _l = H.render_script(
+                    "create_db_mapfile_long", inputs=bad_inputs)
+                proc = H.run_script(bad_script, self.work, self.env)
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertFalse((self.work / outs[0]).exists())
+                self.assertIn("ERROR:", proc.stderr)
+
+    def test_joint_genotype_gvcfs_long_success_failures_and_nonempty_checks(self):
+        rule = "joint_genotype_gvcfs_long"
+        good_tar = self._tar_bytes([
+            ("results/gatk_genomics_db/workspace_marker", b"stub\n"),
+        ])
+        cases = [
+            ("success", good_tar, {}),
+            ("gatk_sub", good_tar, {"STUB_FAIL": "gatk:GenotypeGVCFs"}),
+            ("gatk_all", good_tar, {"STUB_FAIL": "gatk"}),
+            ("bad_tar", b"not a tar archive", {}),
+            ("empty_output", good_tar, {"STUB_GATK_EMPTY_OUTPUT": "1"}),
+            ("no_output", good_tar, {"STUB_GATK_NO_OUTPUT": "1"}),
+        ]
+        for label, tar, env in cases:
+            with self.subTest(case=label):
+                self.fresh()
+                files = {
+                    **self._seed_ref(),
+                    "results/gatk_genomics_db.tar": tar,
+                }
+                for rel in ("results/vcfs/work/raw.vcf", "results/vcfs/work/raw.vcf.idx"):
+                    self.write(rel, "STALE")
+                proc, outs, _log, _shell, _env = self.run_rule(
+                    rule, files=files, config={"gatk_het_prior": "0.003"},
+                    extra_env=env,
+                )
+                if label == "success":
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(outs, [
+                        "results/vcfs/work/raw.vcf",
+                        "results/vcfs/work/raw.vcf.idx",
+                    ])
+                    for rel in outs:
+                        p = self.work / rel
+                        self.assertTrue(p.is_file() and p.stat().st_size > 0, rel)
+                    text = (self.work / outs[0]).read_text()
+                    self.assertIn("##fileformat=VCF", text)
+                    self.assertIn("chr1\t10\t.\tA\tG\t50\t.\t.", text)
+                    calls = H.stub_invocations(self.tmp, "gatk")
+                    self.assertEqual(len(calls), 1)
+                    argv = calls[0]["argv"]
+                    self.assertEqual(argv[0], "GenotypeGVCFs")
+                    self.assertEqual(argv[argv.index("-R") + 1], self.REF[0])
+                    self.assertEqual(argv[argv.index("--heterozygosity") + 1], "0.003")
+                    self.assertEqual(argv[argv.index("--genomicsdb-shared-posixfs-optimizations") + 1], "true")
+                    self.assertEqual(argv[argv.index("-O") + 1], "results/vcfs/work/raw.vcf")
+                    gendb = argv[argv.index("-V") + 1]
+                    self.assertTrue(gendb.startswith("gendb://"), gendb)
+                    self.assertTrue(gendb.endswith("/results/gatk_genomics_db"), gendb)
+                    scratch = Path(gendb[len("gendb://"):])
+                    self.assertTrue(str(scratch).startswith(str(self.tmp / "tmp" / "oxo-joint-gvcf.")), gendb)
+                    self.assertFalse(scratch.exists())
+                    self.assertEqual(list((self.tmp / "tmp").glob("oxo-joint-gvcf.*")), [])
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    for rel in outs:
+                        p = self.work / rel
+                        self.assertFalse(p.is_file() and p.stat().st_size > 0, rel)
+                        if label == "bad_tar":
+                            self.assertFalse(p.exists(), rel)
+                    self.assertEqual(list((self.tmp / "tmp").glob("oxo-joint-gvcf.*")), [])
+                    if label == "bad_tar":
+                        self.assertEqual(H.stub_invocations(self.tmp, "gatk"), [])
+
+
+class BcftoolsConcatRegionsTest(FreshRuleCase):
+    INPUTS = [
+        "results/vcfs/regions/L000002.vcf.gz",
+        "results/vcfs/regions/L000000.vcf.gz",
+    ]
+
+    def _seed_regions(self):
+        return {
+            self.INPUTS[0]: H.make_vcf_text(
+                ("sample1",), records=["chr1\t200\t.\tA\tG\t50\t.\t.\tGT\t0/1"]),
+            self.INPUTS[1]: H.make_vcf_text(
+                ("sample1",), records=["chr1\t100\t.\tT\tC\t50\t.\t.\tGT\t1/1"]),
+        }
+
+    CASES = [
+        ("bcftools_concat_regions", False),
+        ("bcftools_concat_regions_long", True),
+    ]
+
+    def _assert_success(self, rule, long_mode, files, tag):
+        opp = "results/vcfs/raw.vcf.gz.tbi" if long_mode else "results/vcfs/raw.vcf.gz.csi"
+        self.write("results/vcfs/raw.vcf.gz", "STALE")
+        self.write(opp, "STALE")
+        proc, outs, _log, _shell, _env = self.run_rule(
+            rule, files=files, inputs=self.INPUTS)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(outs, [
+            "results/vcfs/raw.vcf.gz",
+            "results/vcfs/raw.vcf.gz.csi" if long_mode else "results/vcfs/raw.vcf.gz.tbi",
+        ])
+        for rel in outs:
+            p = self.work / rel
+            self.assertTrue(p.is_file() and p.stat().st_size > 0, rel)
+        self.assertFalse((self.work / opp).exists())
+        with gzip.open(self.work / outs[0], "rt") as handle:
+            text = handle.read()
+        self.assertIn("#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\tsample1", text)
+        records = [line for line in text.splitlines() if line and not line.startswith("#")]
+        self.assertEqual([line.split("\t")[1] for line in records], ["200", "100"])
+        calls = H.stub_invocations(self.tmp, "bcftools")
+        self.assertEqual(len(calls), 3)
+        by_sub = {c["argv"][0]: c["argv"] for c in calls}
+        self.assertEqual(sorted(by_sub), ["concat", "index", "sort"])
+        concat = by_sub["concat"]
+        self.assertIn("-D", concat)
+        self.assertIn("-f", concat)
+        self.assertNotIn("-a", concat)
+        self.assertIn("-Ou", concat)
+        list_path = concat[concat.index("-f") + 1]
+        self.assertTrue(list_path.startswith(str(self.tmp / "tmp" / "bcftools_concat")), list_path)
+        self.assertFalse(Path(list_path).exists())
+        self.assertEqual(Path(list_path).name, "regions.list")
+        sort_argv = by_sub["sort"]
+        self.assertIn("-Oz", sort_argv)
+        self.assertIn("-T", sort_argv)
+        index_argv = by_sub["index"]
+        self.assertIn("-f", index_argv)
+        self.assertIn("-c" if long_mode else "-t", index_argv)
+        self.assertNotIn("-t" if long_mode else "-c", index_argv)
+        self.assertTrue(any(a.endswith("/raw.vcf.gz") for a in index_argv), index_argv)
+        for prefix in ("bcftools_concat_", "bcftools_concat_long_"):
+            self.assertEqual(list((self.tmp / "tmp").glob(prefix + "*")), [])
+        return outs
+
+    def test_short_long_success_region_order_counts_and_rerun(self):
+        for rule, long_mode in self.CASES:
+            with self.subTest(rule=rule):
+                self.fresh()
+                files = self._seed_regions()
+                self._assert_success(rule, long_mode, files, "first")
+                self._assert_success(rule, long_mode, files, "rerun")
+
+    def test_pipeline_empty_output_index_and_empty_input_fail_closed(self):
+        failures = [
+            ("concat_fail", {"STUB_FAIL": "bcftools:concat"}, None),
+            ("sort_fail", {"STUB_FAIL": "bcftools:sort"}, None),
+            ("index_fail", {"STUB_FAIL": "bcftools:index"}, None),
+            ("empty_output", {"STUB_BCFTOOLS_EMPTY_OUTPUT": "1"}, "did not produce"),
+            ("empty_index", {"STUB_BCFTOOLS_INDEX_EMPTY": "1"}, "did not produce"),
+        ]
+        for rule, long_mode in self.CASES:
+            opp = "results/vcfs/raw.vcf.gz.tbi" if long_mode else "results/vcfs/raw.vcf.gz.csi"
+            for label, env, needle in failures:
+                with self.subTest(rule=rule, case=label):
+                    self.fresh()
+                    files = self._seed_regions()
+                    self.write("results/vcfs/raw.vcf.gz", "STALE")
+                    self.write(opp, "STALE")
+                    proc, outs, log, _shell, _env = self.run_rule(
+                        rule, files=files, inputs=self.INPUTS, extra_env=env)
+                    self.assertNotEqual(proc.returncode, 0)
+                    for rel in outs:
+                        self.assertFalse((self.work / rel).exists(), rel)
+                    self.assertFalse((self.work / opp).exists())
+                    if needle:
+                        text = proc.stderr + (self.work / log).read_text()
+                        self.assertIn(needle, text)
+            with self.subTest(rule=rule, case="no_inputs"):
+                self.fresh()
+                self.write("results/vcfs/raw.vcf.gz", "STALE")
+                self.write(opp, "STALE")
+                proc, outs, log, _shell, _env = self.run_rule(
+                    rule, files={}, inputs=[])
+                self.assertNotEqual(proc.returncode, 0)
+                text = proc.stderr + (self.work / log).read_text()
+                self.assertIn(f"{rule} received no per-region VCFs", text)
+                for rel in outs:
+                    self.assertFalse((self.work / rel).exists(), rel)
+                self.assertFalse((self.work / opp).exists())
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -52,7 +52,7 @@ class ClusterParityTest(unittest.TestCase):
             self.tmp_obj.cleanup()
 
     def _reset(self):
-        for name in ("results", "logs", "calls.txt", ".oxo-flow", "sched",
+        for name in ("results", "logs", "out", "calls.txt", ".oxo-flow", "sched",
                      "short_calls.txt", "long_calls.txt", "archive_calls.txt"):
             p = self.tmp / name
             if p.is_dir():
@@ -76,11 +76,12 @@ class ClusterParityTest(unittest.TestCase):
                               timeout=180, env=self.env)
 
     def _prelude(self, name, mode_literal, sample_block, extra_config=(),
-                 intervals_enabled=False):
+                 intervals_enabled=False, mark_duplicates=False):
         mode = DEFAULT_MODE if mode_literal is None else mode_literal
         parts = [
             "[workflow]", f'name = "{name}"', "[config]",
-            'variant_tool = "gatk"', "mark_duplicates = false",
+            'variant_tool = "gatk"',
+            f"mark_duplicates = {'true' if mark_duplicates else 'false'}",
             f"intervals_enabled = {'true' if intervals_enabled else 'false'}",
             'reference_name = "ref"', f"long_contig_mode = {mode}",
         ]
@@ -476,6 +477,162 @@ class ClusterParityTest(unittest.TestCase):
         self.assertEqual(self._txt("results/gvcfs/s1.g.vcf.gz"), "ARCHIVE")
         self.assertEqual(self._txt("results/gvcfs/s1.g.vcf.gz.csi"), "long-csi")
         self.assertEqual(self._txt("results/gvcfs/work/s1.g.vcf"), "LONG")
+
+    def _write_interval_caller_twins(self, filename, mode_literal, *,
+                                     mark_duplicates=False):
+        if mark_duplicates:
+            sample_block = (
+                'name = "cohort"\nsamples = ["s1"]\n'
+                'metadata = { input_type = "fastq", '
+                'mark_duplicates = "true" }')
+        else:
+            sample_block = (
+                'name = "ext"\nsamples = ["b1"]\n'
+                'metadata = { input_type = "bam", bam_path = "input.bam", '
+                'mark_duplicates = "false" }')
+        parts = self._prelude(
+            "cluster_interval_callers", mode_literal, sample_block,
+            intervals_enabled=True, mark_duplicates=mark_duplicates)
+        create = RULES["create_gvcf_intervals"]
+        parts.extend([
+            "[[rules]]", 'name = "create_gvcf_intervals"',
+            "input = []",
+            'output_pattern = "results/intervals/gvcf/{sample}/{interval}-scattered.interval_list"',
+            f"when = {json.dumps(create['when'])}",
+            'log = "logs/create_gvcf_intervals.txt"',
+            "shell = " + json.dumps(
+                "set -euo pipefail\nmkdir -p results/intervals/gvcf/{sample}\n"
+                "for i in 0000 0001; do "
+                "echo '{}' > results/intervals/gvcf/{sample}/${i}-scattered.interval_list; "
+                "done\n"),
+            "",
+        ])
+        short_names = [
+            ("gatk_haplotypecaller_interval", "BASE"),
+            ("gatk_haplotypecaller_interval_markdup", "MARKDUP"),
+            ("gatk_haplotypecaller_interval_external", "EXTERNAL"),
+        ]
+        long_names = [
+            ("gatk_haplotypecaller_interval_long", "BASE"),
+            ("gatk_haplotypecaller_interval_markdup_long", "MARKDUP"),
+            ("gatk_haplotypecaller_interval_external_long", "EXTERNAL"),
+        ]
+        for name, tag in short_names:
+            self._emit_rule(
+                parts, name,
+                ["results/intervals/gvcf/{sample}/{interval}-scattered.interval_list"],
+                RULES[name]["output"],
+                'set -euo pipefail\n'
+                'rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf.gz.csi"\n'
+                'mkdir -p "results/interval_gvcfs/{sample}"\n'
+                f'echo {tag} > "results/interval_gvcfs/{{sample}}/{{interval}}.g.vcf.gz"\n'
+                f'echo {tag}_TBI > "results/interval_gvcfs/{{sample}}/{{interval}}.g.vcf.gz.tbi"\n'
+                f'echo {tag} >> short_calls.txt\n')
+        for name, tag in long_names:
+            self._emit_rule(
+                parts, name,
+                ["results/intervals/gvcf/{sample}/{interval}-scattered.interval_list"],
+                RULES[name]["output"],
+                'set -euo pipefail\n'
+                'rm -f "results/interval_gvcfs/{sample}/{interval}.g.vcf" '
+                '"results/interval_gvcfs/{sample}/{interval}.g.vcf.idx"\n'
+                'mkdir -p "results/interval_gvcfs/{sample}"\n'
+                f'echo {tag} > "results/interval_gvcfs/{{sample}}/{{interval}}.g.vcf"\n'
+                f'echo {tag} >> long_calls.txt\n')
+        wf = f"{filename}.oxoflow"
+        (self.tmp / wf).write_text("\n".join(parts) + "\n")
+        self._set_fai(FAI_SHORT)
+        return wf
+
+    def test_cluster_interval_markdup_and_external_twins_exclusive(self):
+        cases = [
+            ("markdup-short", True, False, "MARKDUP", "short"),
+            ("markdup-long", True, True, "MARKDUP", "long"),
+            ("external-short", False, False, "EXTERNAL", "short"),
+            ("external-long", False, True, "EXTERNAL", "long"),
+        ]
+        for i, (label, markdup, long_mode, tag, gate) in enumerate(cases):
+            with self.subTest(case=label):
+                self._reset()
+                mode = "true" if long_mode else "false"
+                wf = self._write_interval_caller_twins(
+                    f"ivcall{i}", mode, mark_duplicates=markdup)
+                stale_idx = self.tmp / "results/interval_gvcfs/s1/0000.g.vcf.idx"
+                if long_mode:
+                    stale_idx.parent.mkdir(parents=True, exist_ok=True)
+                    stale_idx.write_text("STALE\n")
+                proc = self._run(wf)
+                self.assertEqual(proc.returncode, 0,
+                                 proc.stdout + proc.stderr)
+                sample = "s1" if markdup else "b1"
+                if gate == "short":
+                    self.assertEqual(sorted(self._calls("short_calls.txt")),
+                                     [tag, tag])
+                    self.assertEqual(self._calls("long_calls.txt"), [])
+                    for iv in ("0000", "0001"):
+                        prefix = f"results/interval_gvcfs/{sample}/{iv}"
+                        self.assertEqual(self._txt(prefix + ".g.vcf.gz"), tag)
+                        self.assertEqual(self._txt(prefix + ".g.vcf.gz.tbi"),
+                                         tag + "_TBI")
+                        self.assertFalse((self.tmp / (prefix + ".g.vcf.gz.csi")).exists())
+                        self.assertFalse((self.tmp / (prefix + ".g.vcf")).exists())
+                else:
+                    self.assertEqual(self._calls("short_calls.txt"), [])
+                    self.assertEqual(sorted(self._calls("long_calls.txt")),
+                                     [tag, tag])
+                    for iv in ("0000", "0001"):
+                        prefix = f"results/interval_gvcfs/{sample}/{iv}"
+                        self.assertEqual(self._txt(prefix + ".g.vcf"), tag)
+                        self.assertFalse((self.tmp / (prefix + ".g.vcf.gz")).exists())
+                        self.assertFalse((self.tmp / (prefix + ".g.vcf.idx")).exists())
+
+    def _write_interval_joint_twins(self, filename, mode_literal):
+        parts = self._prelude(
+            "cluster_interval_joint", mode_literal,
+            'name = "cohort"\nsamples = ["s1"]\n'
+            'metadata = { input_type = "fastq", mark_duplicates = "false" }',
+            intervals_enabled=True,
+            extra_config=("joint_genotyping_enabled = true",))
+        short_names = [
+            "gatk_genomics_db_import_interval",
+            "gatk_genotype_gvcfs_interval",
+            "concat_interval_vcfs",
+            "create_db_mapfile",
+        ]
+        long_names = [n + "_long" for n in short_names]
+        for name in short_names + long_names:
+            out = f"out/{name}.txt"
+            self._emit_rule(
+                parts, name, [], [out],
+                f"set -euo pipefail\nmkdir -p out\necho {name} > {out}\n")
+        wf = f"{filename}.oxoflow"
+        (self.tmp / wf).write_text("\n".join(parts) + "\n")
+        self._set_fai(FAI_SHORT)
+        return wf
+
+    def test_cluster_interval_joint_genotyping_twins_exclusive(self):
+        short_names = [
+            "gatk_genomics_db_import_interval",
+            "gatk_genotype_gvcfs_interval",
+            "concat_interval_vcfs",
+            "create_db_mapfile",
+        ]
+        long_names = [n + "_long" for n in short_names]
+        for i, long_mode in enumerate((False, True)):
+            with self.subTest(long_mode=long_mode):
+                self._reset()
+                wf = self._write_interval_joint_twins(
+                    f"ivjoint{i}", "true" if long_mode else "false")
+                proc = self._run(wf)
+                self.assertEqual(proc.returncode, 0,
+                                 proc.stdout + proc.stderr)
+                expected = set(long_names if long_mode else short_names)
+                produced = {p.stem for p in (self.tmp / "out").glob("*.txt")}
+                self.assertEqual(produced, expected)
+                for name in expected:
+                    self.assertEqual(
+                        (self.tmp / "out" / f"{name}.txt").read_text().strip(),
+                        name)
 
     def test_cluster_intervals_rerun_short_same_mode(self):
         self._reset()

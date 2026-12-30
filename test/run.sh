@@ -307,7 +307,7 @@ python3 -B test/test_cluster_parity.py
 echo "==> documentation accuracy guards (README commands, QC minimum, docs split, metadata)"
 python3 -B test/test_docs_accuracy.py
 
-echo "==> mutation sensitivity checks (54 revert cases)"
+echo "==> mutation sensitivity checks (64 revert cases)"
 python3 -B test/test_mutations.py
 
 echo "PASS"

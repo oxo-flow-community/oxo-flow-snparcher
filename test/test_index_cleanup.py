@@ -67,9 +67,11 @@ class IndexCleanupTest(RuleCase):
         buf = io.BytesIO()
         with tarfile.open(fileobj=buf, mode="w") as tf:
             data = b"dummy\n"
-            info = tarfile.TarInfo("results/gatk_genomics_db/ready")
-            info.size = len(data)
-            tf.addfile(info, io.BytesIO(data))
+            for member in ("results/gatk_genomics_db/ready",
+                           "results/gatk_genomics_db/L0000/workspace_marker"):
+                info = tarfile.TarInfo(member)
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
         return buf.getvalue()
 
     def test_every_index_producing_short_long_twin_clears_opposite_index(self):
@@ -121,6 +123,53 @@ class IndexCleanupTest(RuleCase):
                 for path in selected:
                     self.assertTrue((self.work / path).is_file(),
                                     f"{name}: selected index missing: {path}")
+
+
+    def test_gated_long_interval_twins_clear_stale_vcf_idx_companions(self):
+        # Long interval caller/genotype rules emit an uncompressed .vcf and
+        # GATK's .vcf.idx companion (not .gz.csi), so exercise their stale
+        # companion cleanup explicitly in addition to the opposite-index sweep.
+        targets = [
+            "gatk_haplotypecaller_interval_long",
+            "gatk_haplotypecaller_interval_markdup_long",
+            "gatk_haplotypecaller_interval_external_long",
+            "gatk_genotype_gvcfs_interval_long",
+        ]
+        for name in targets:
+            with self.subTest(rule=name):
+                self._fresh()
+                _shell, inputs, outputs, _log = H.render_rule(
+                    name, config={"samples_list": "sample1"})
+                self.assertEqual(len(outputs), 1, outputs)
+                files = {}
+                for path in inputs:
+                    if path.endswith(".tar"):
+                        files[path] = self._tar_bytes()
+                    elif "*" in path:
+                        files[path.replace("*", "L000000")] = "dummy"
+                    elif path.endswith(".interval_list"):
+                        files[path] = "chr1\n"
+                    else:
+                        files[path] = "dummy"
+                files["results/bams/merged/sample1.bam"] = "dummy"
+                files["results/bams/merged/sample1.bam.csi"] = "dummy"
+                files["results/reference/my_organism.fa.gz.fai"] = (
+                    "chr1\t1000\t6\t60\t61\n")
+                stale_idx = outputs[0] + ".idx"
+                files[outputs[0]] = "STALE_VCF"
+                files[stale_idx] = "STALE_IDX"
+                # A failed GATK run must still have removed the stale output
+                # and companion before invoking the tool (fail-closed cleanup).
+                proc, outs, _log_path, _shell2, _env = self.run_rule(
+                    name, files=files, config={"samples_list": "sample1"},
+                    extra_env={"STUB_FAIL": "gatk"},
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(outs, outputs)
+                self.assertFalse((self.work / outs[0]).exists(),
+                                 f"{name}: stale output survived: {outs[0]}")
+                self.assertFalse((self.work / stale_idx).exists(),
+                                 f"{name}: stale .idx survived: {stale_idx}")
 
 
 if __name__ == "__main__":

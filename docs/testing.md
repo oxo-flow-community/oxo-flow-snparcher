@@ -42,9 +42,13 @@ then the per-module tests:
   bcftools/DeepVariant branches, long-path twins and compress/archive rules,
   the `intervals_enabled` GATK chain `picard_intervals ->
   filter_picard_intervals -> create_gvcf_intervals ->
-  gatk_haplotypecaller_interval -> concat_interval_gvcfs`, and `bwa_mem`
-  complete-stream-then-failure pipefail), failure/rerun/stale injection,
-  numeric assertions and DeepVariant CLI/installer boundary tests. The
+  gatk_haplotypecaller_interval -> concat_interval_gvcfs`, the gated
+  interval HaplotypeCaller markdup/external twins, interval joint-genotyping
+  short/long twins and mapfile fail-closed paths, the long joint-genotype
+  index/cleanup path, and `bcftools_concat_regions` short/long region-list
+  concat/sort/index behavior, plus `bwa_mem` complete-stream-then-failure
+  pipefail), failure/rerun/stale injection, numeric assertions and
+  DeepVariant CLI/installer boundary tests. The
   complex `download_sra` port is covered by executed boundary-stub shells for
   the ENA fallback and for the prefetch->fasterq-dump and
   prefetch->sam-dump | collate | fastq paths (per-library accession
@@ -52,7 +56,9 @@ then the per-module tests:
   syntax/static fail-closed checks.
 - `test/test_index_cleanup.py`: executes all 39 index-producing short/long
   rule shells with seeded opposite `.tbi`/`.csi` indexes and asserts the
-  cleanup plus the selected index publication.
+  cleanup plus the selected index publication, and explicitly checks failed
+  long interval HaplotypeCaller/genotype shells remove stale `.vcf.idx`
+  companions (and stale output) fail-closed.
 - `test/test_plans.py`: engine 0.38.0 dry-run plan gates for static
   long-contig modes (default/false short only, bool/string true long only,
   stale marker files ignored, auto/invalid schedule guard+resolve with no
@@ -73,9 +79,11 @@ then the per-module tests:
   and `--rerun` runs: default/false/true/auto standard GATK+archive twins,
   external-BAM trio, reference flips with wildcard-bearing twins, short->long
   mode-switch stale-index cleanup, typed invalid TOML modes
-  (1/0/2/-1/1.0/[]/["true"]/{x=1}) failing fast, and the `intervals_enabled`
-  `output_pattern` chain; asserts exactly one twin, matching `.tbi`/`.csi`
-  indexes, and no duplicate output race. bcftools/DeepVariant/postprocess/
+  (1/0/2/-1/1.0/[]/["true"]/{x=1}) failing fast, the `intervals_enabled`
+  `output_pattern` chain, gated interval HaplotypeCaller markdup/external
+  short/long twins (with stale `.vcf.idx` removal on long rerun), and
+  interval joint-genotyping short/long twin families; asserts exactly one
+  twin, matching `.tbi`/`.csi` indexes, and no duplicate output race. bcftools/DeepVariant/postprocess/
   gvcf-input long chains are dry-run/static + direct boundary-stub verified,
   not full mock-SLURM chains.
 - `test/test_docs_accuracy.py`: static guards for the user docs — engine
@@ -86,7 +94,7 @@ then the per-module tests:
   content, the DeepVariant smoke-test notes and exact pin summary are
   present, and `metadata.json` scope/rule-count/formatting stay consistent —
   plus executed engine dry-runs of the README own-data commands.
-- `test/test_mutations.py`: 54 revert-sensitivity cases proving focused
+- `test/test_mutations.py`: 64 revert-sensitivity cases proving focused
   tests fail when each fix is reverted (including long/short static gates,
   auto/typed-invalid guard fail-fast, static+plan gate deletion for
   `postprocess_drop_indel_snps_long`, all index-cleanup lines, cluster auto
@@ -96,7 +104,11 @@ then the per-module tests:
   partial-output cleanup, SRA per-library accession substitutions in the
   prefetch / fasterq-dump / sam-dump / pigz / output-move paths, selector
   duplicate and TOML-array handling, and the fastp partial-pair legacy
-  guard).
+  guard, plus interval caller/genotype/bcftools-concat stale-index and
+  fail-closed guards and mapfile index/empty-input/stale-output guards).
+  The new gated branch tests execute the real rendered rule shells and
+  scripts with deterministic tool stubs (or marker shells for mock-SLURM
+  gate parity); they are not live engine/cluster runs.
 
 ## Coverage limits
 
